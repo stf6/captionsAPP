@@ -82,6 +82,7 @@ import com.captionsapp.studio.model.EditorUiState
 import com.captionsapp.studio.model.VideoClip
 import com.captionsapp.studio.model.effectiveTrim
 import com.captionsapp.studio.model.hasMatchingNormalizedSlice
+import com.captionsapp.studio.model.isEligibleForAutoSlice
 import com.captionsapp.studio.ui.theme.BgDark
 import com.captionsapp.studio.ui.theme.BorderDark
 import com.captionsapp.studio.ui.theme.DangerRed
@@ -201,28 +202,47 @@ fun ClipsPanel(
                             Spacer(Modifier.width(6.dp))
                             Text("Auto-Trim All", color = TextPrimary, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
                         }
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(4.dp)
-                        ) {
-                            SmallStepButton("-") { viewModel.setGlobalTrimMs(state.globalTrimMs - 100L) }
-                            Text(
-                                text = "${"%.1f".format(state.globalTrimMs / 1000f)}s",
-                                color = PinkAccent,
-                                fontSize = 12.sp,
-                                fontWeight = FontWeight.Bold
-                            )
-                            SmallStepButton("+") { viewModel.setGlobalTrimMs(state.globalTrimMs + 100L) }
+                        if (state.globalTrimEnabled) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(4.dp)
+                            ) {
+                                SmallStepButton("-") { viewModel.setGlobalTrimMs(state.globalTrimMs - 100L) }
+                                Text(
+                                    text = "${"%.1f".format(state.globalTrimMs / 1000f)}s",
+                                    color = PinkAccent,
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.Bold
+                                )
+                                SmallStepButton("+") { viewModel.setGlobalTrimMs(state.globalTrimMs + 100L) }
+                            }
+                        } else {
+                            Box(
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(6.dp))
+                                    .background(MintOk.copy(alpha = 0.14f))
+                                    .padding(horizontal = 7.dp, vertical = 2.dp)
+                            ) {
+                                Text("Normal Mode (Full)", color = MintOk, fontSize = 10.sp, fontWeight = FontWeight.Bold)
+                            }
                         }
                     }
 
-                    Slider(
-                        value = (state.globalTrimMs / 1000f).coerceIn(0.2f, 5.0f),
-                        onValueChange = { viewModel.setGlobalTrimMs((it * 10f).roundToLong() * 100L) },
-                        valueRange = 0.2f..5.0f,
-                        colors = SliderDefaults.colors(thumbColor = PinkAccent, activeTrackColor = PinkAccent),
-                        modifier = Modifier.height(26.dp)
-                    )
+                    if (state.globalTrimEnabled) {
+                        Slider(
+                            value = (state.globalTrimMs / 1000f).coerceIn(0.2f, 5.0f),
+                            onValueChange = { viewModel.setGlobalTrimMs((it * 10f).roundToLong() * 100L) },
+                            valueRange = 0.2f..5.0f,
+                            colors = SliderDefaults.colors(thumbColor = PinkAccent, activeTrackColor = PinkAccent),
+                            modifier = Modifier.height(26.dp)
+                        )
+                    } else {
+                        Text(
+                            text = "Entire videos load & play at full length (untrimmed).",
+                            color = TextMuted,
+                            fontSize = 10.sp
+                        )
+                    }
 
                     Row(
                         modifier = Modifier.fillMaxWidth(),
@@ -239,11 +259,14 @@ fun ClipsPanel(
                             Spacer(Modifier.width(6.dp))
                             Text("Auto-loop to captions", color = TextMuted, fontSize = 11.sp)
                         }
-                        CompactGhostButton("Reset Trims") { viewModel.resetAllClipsToGlobalTrim() }
+                        CompactGhostButton(if (state.globalTrimEnabled) "Reset Trims" else "Full All") {
+                            viewModel.resetAllClipsToGlobalTrim()
+                        }
                     }
 
                     // Dynamic Trim-Slice Optimizer toggle + live status pill
-                    val allSmooth = state.clips.isNotEmpty() && state.clips.all { hasMatchingNormalizedSlice(it, state) }
+                    val sliceEligible = state.clips.filter { isEligibleForAutoSlice(it, state) }
+                    val allSmooth = sliceEligible.isNotEmpty() && sliceEligible.all { hasMatchingNormalizedSlice(it, state) }
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.SpaceBetween,
@@ -913,7 +936,7 @@ private fun ClipCardItem(
                     )
                     SmallStepButton("+") { onCustomDurationChange(trim.trimDurationMs + 100L) }
                     SmallStepButton("+0.5") { onCustomDurationChange(trim.trimDurationMs + 500L) }
-                    if (trim.isCustomLength && globalTrimEnabled) {
+                    if (trim.isCustomLength) {
                         MiniIconAction(Icons.Default.Refresh, tint = TextMuted, onClick = onResetCustomDuration)
                     }
                 }
