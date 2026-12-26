@@ -433,6 +433,10 @@ class DepthCompositeGlEffect(
                     float rings = sin(r * (8.0 + dens * 1.4) - t * 2.2) * 0.5 + 0.5;
                     float m = (p1 * p2 * 0.5 + 0.5) * 0.68 + rings * 0.32;
                     return smoothstep(0.32, 0.88, m) * (0.45 + 0.55 * edgeSoft);
+                } else if (uHypnoType == 6) {
+                    float wave = sin(a * dens + r * 14.5 - t * 3.6 * dir);
+                    float band = smoothstep(0.02, 0.88, wave * 0.5 + 0.5);
+                    return band * (0.40 + 0.60 * coreMask);
                 } else {
                     float breath = 0.5 + 0.5 * sin(t * 1.6);
                     float glow = exp(-r * (1.85 - 0.35 * breath));
@@ -444,7 +448,14 @@ class DepthCompositeGlEffect(
             vec3 blendHypno(vec3 base, vec2 p) {
                 float t = uTime * uHypnoSpeed;
                 float intensity = computeHypnoPattern(p, t, uHypnoDensity, uHypnoDirection);
-                vec3 src = mix(uHypnoColor, vec3(1.0), intensity * 0.28);
+                vec3 baseHColor = uHypnoColor;
+                if (uHypnoType == 6) {
+                    float rH = length(p);
+                    float aH = atan(p.y, p.x + 0.000001);
+                    float hue = fract((aH / 6.2831853) + rH * 0.42 - t * 0.28 * uHypnoDirection);
+                    baseHColor = 0.5 + 0.5 * cos(6.2831853 * (hue + vec3(0.0, 0.333, 0.667)));
+                }
+                vec3 src = mix(baseHColor, vec3(1.0), intensity * 0.28);
                 float alpha = clamp(intensity * uHypnoOpacity, 0.0, 1.0);
                 vec3 blended;
                 if (uHypnoBlendMode == 0) {
@@ -585,11 +596,29 @@ class DepthCompositeGlEffect(
                     float coreBright = exp(-r * 3.4);
                     core = (streams * pulseDepth * 1.15 + portalRim * 0.9 + coreBright * 0.85);
                     glow = (streams * 0.85 + pulseDepth * 0.55 + portalRim * 0.95 + coreBright * 0.75);
+                } else if (uBodyVfxType == 10) {
+                    // Rainbow Hypno Spiral
+                    float r = length(p);
+                    float ang = atan(p.y, p.x + 0.0001);
+                    float jitter = sin(ang * 14.0 + t * 5.8) * cos(r * 16.0 - t * 4.2) * 0.20;
+                    float phase = ang * 6.0 + r * 12.5 - t * 3.8 + jitter;
+                    float ridge = pow(clamp(0.5 + 0.5 * sin(phase), 0.0, 1.0), 2.6);
+                    float arc = exp(-abs(sin(phase * 0.5)) * 16.0);
+                    float centerFade = smoothstep(0.02, 0.16, r);
+                    core = (arc * 0.92 + pow(ridge, 3.2) * 0.70) * centerFade;
+                    glow = (ridge * 1.08 + arc * 0.75 + exp(-r * 2.4) * 0.45);
                 }
 
                 float intensity = clamp(glow, 0.0, 1.25);
-                float whiteMix = clamp(core * 0.88, 0.0, 1.0);
-                vec3 fxRgb = mix(uBodyVfxColor, vec3(1.0, 0.96, 1.0), whiteMix);
+                float whiteMix = clamp(core * 0.86, 0.0, 1.0);
+                vec3 activeColor = uBodyVfxColor;
+                if (uBodyVfxType == 10) {
+                    float rC = length(p);
+                    float aC = atan(p.y, p.x + 0.0001);
+                    float hue = fract((aC / 6.2831853) + rC * 0.45 - t * 0.30);
+                    activeColor = 0.52 + 0.48 * cos(6.2831853 * (hue + vec3(0.0, 0.333, 0.667)));
+                }
+                vec3 fxRgb = mix(activeColor, vec3(1.0, 0.98, 1.0), whiteMix);
                 float fxAlpha = clamp((intensity * 0.78 + whiteMix * 0.55) * uBodyVfxOpacity, 0.0, 1.0);
                 vec3 screened = 1.0 - (1.0 - base) * (1.0 - fxRgb);
                 return mix(base, screened, fxAlpha);

@@ -2078,6 +2078,7 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
                 BodyVfxType.HYPNO_HEART_TUNNEL -> 0xFFFF5EBF.toInt()
                 BodyVfxType.HYPNO_PULSE_RINGS -> 0xFF7EE8FA.toInt()
                 BodyVfxType.HYPNO_VORTEX_PORTAL -> 0xFFB98BFF.toInt()
+                BodyVfxType.HYPNO_RAINBOW_SPIRAL -> 0xFFFF4FD8.toInt()
                 BodyVfxType.NONE -> st.depth.vfxColorArgb
             }
             st.copy(

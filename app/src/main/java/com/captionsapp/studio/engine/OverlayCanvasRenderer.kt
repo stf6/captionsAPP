@@ -548,14 +548,22 @@ object OverlayCanvasRenderer {
         )
 
         var blockScale = 1f
+        var blockOffsetX = 0f
         var blockOffsetY = 0f
         var blockAlpha = 1f
         var blurRevealProgress = 1f
+        var animExtraSpacingEm = 0f
 
         when (effectiveAnim) {
             TextAnimationType.POP -> {
                 blockScale = springBounceScale(localTimeMs, 230f)
                 blockAlpha = (localTimeMs / 65f).coerceIn(0f, 1f)
+            }
+            TextAnimationType.ZOOM_PUNCH -> {
+                val p = (localTimeMs / 220f).coerceIn(0f, 1f)
+                val eased = 1f - (1f - p).pow(3)
+                blockScale = 1.68f - 0.68f * eased
+                blockAlpha = (localTimeMs / 75f).coerceIn(0f, 1f)
             }
             TextAnimationType.SLIDE_UP -> {
                 val p = (localTimeMs / 210f).coerceIn(0f, 1f)
@@ -569,6 +577,21 @@ object OverlayCanvasRenderer {
                 blurRevealProgress = eased
                 blockScale = 1.13f - 0.13f * eased
                 blockAlpha = eased.coerceIn(0f, 1f)
+            }
+            TextAnimationType.CINEMATIC_TRACK -> {
+                val p = (localTimeMs / 340f).coerceIn(0f, 1f)
+                val eased = 1f - (1f - p).pow(3)
+                animExtraSpacingEm = (1f - eased) * 0.14f
+                blockScale = 0.94f + 0.06f * eased
+                blockAlpha = (localTimeMs / 180f).coerceIn(0f, 1f)
+            }
+            TextAnimationType.GLITCH_IN -> {
+                if (localTimeMs < 240L) {
+                    val decay = 1f - (localTimeMs / 240f)
+                    blockOffsetX = sin(localTimeMs * 0.11f) * 26f * decay * scaleFactor
+                    blockOffsetY = cos(localTimeMs * 0.09f) * 8f * decay * scaleFactor
+                    blockAlpha = if ((localTimeMs / 28L) % 3L == 0L) 0.55f else 1f
+                }
             }
             else -> Unit
         }
@@ -589,14 +612,19 @@ object OverlayCanvasRenderer {
         val baselineOffset = -(fm.ascent + fm.descent) / 2f
 
         canvas.save()
-        canvas.translate(centerX, centerY + blockOffsetY)
+        canvas.translate(centerX + blockOffsetX, centerY + blockOffsetY)
         val totalScale = fitScale * blockScale
         if (totalScale != 1f) {
             canvas.scale(totalScale, totalScale)
         }
 
         // Subtle ambient atmospheric backlight behind NEON and LUMINESCENT blocks (soft horizontal bloom, never boxy)
-        if (captionStyle.designStyle == TextDesignStyle.LUMINESCENT || captionStyle.designStyle == TextDesignStyle.NEON) {
+        if (captionStyle.designStyle == TextDesignStyle.LUMINESCENT ||
+            captionStyle.designStyle == TextDesignStyle.NEON ||
+            captionStyle.designStyle == TextDesignStyle.HOLLOW_NEON ||
+            captionStyle.designStyle == TextDesignStyle.RAINBOW_NEON ||
+            captionStyle.designStyle == TextDesignStyle.FIRE_EMBERS
+        ) {
             val isNeon = captionStyle.designStyle == TextDesignStyle.NEON
             val mistRx = max(fontSize * 1.6f, maxVisualLineW * 0.78f)
             val mistRy = max(fontSize * 0.85f, totalTextHeight * 0.78f)
@@ -651,9 +679,33 @@ object OverlayCanvasRenderer {
             canvas.drawRoundRect(rect, cornerR, cornerR, borderPaint)
         }
 
+        if (captionStyle.designStyle == TextDesignStyle.SOFT_EDITORIAL) {
+            val padX = fontSize * 0.44f
+            val padY = fontSize * 0.22f
+            val rect = RectF(
+                -maxVisualLineW / 2f - padX,
+                -totalTextHeight / 2f - padY,
+                maxVisualLineW / 2f + padX,
+                totalTextHeight / 2f + padY
+            )
+            val cornerR = fontSize * 0.08f
+            val bgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                color = Color.argb((180 * blockAlpha).roundToInt().coerceIn(0, 220), 10, 10, 14)
+                this.style = Paint.Style.FILL
+            }
+            canvas.drawRoundRect(rect, cornerR, cornerR, bgPaint)
+            val rimColor = if (accentColorArgb == COLOR_WHITE_ARGB) 0xFFEAD7F5.toInt() else accentColorArgb
+            val borderPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                color = multiplyAlpha(rimColor, (0.65f + 0.30f * intensity) * blockAlpha)
+                this.style = Paint.Style.STROKE
+                strokeWidth = max(1.5f, 2.8f * scaleFactor)
+            }
+            canvas.drawRoundRect(rect, cornerR, cornerR, borderPaint)
+        }
+
         val textPaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
             textSize = fontSize
-            letterSpacing = captionStyle.letterSpacingEm
+            letterSpacing = captionStyle.letterSpacingEm + animExtraSpacingEm
             textAlign = Paint.Align.LEFT
             strokeJoin = Paint.Join.ROUND
             strokeCap = Paint.Cap.ROUND
@@ -1005,6 +1057,220 @@ object OverlayCanvasRenderer {
                             textPaint.clearShadowLayer()
                             textPaint.style = Paint.Style.FILL
                             textPaint.color = multiplyAlpha(Color.WHITE, wordAlpha)
+                            canvas.drawText(wordText, x, drawBaselineY, textPaint)
+                        }
+
+                        TextDesignStyle.HOLLOW_NEON -> {
+                            // Translucent hollow neon tube with multi-pass Gaussian glow & white-hot filament
+                            val tubeColor = if (baseColor == COLOR_WHITE_ARGB) accentColorArgb else baseColor
+                            val outerRad = (fontSize * (0.20f + 0.22f * intensity)).coerceIn(3f, 56f)
+                            val tightRad = (fontSize * 0.06f).coerceIn(1.5f, 18f)
+
+                            textPaint.style = Paint.Style.STROKE
+                            textPaint.strokeWidth = max(4f, fontSize * (0.09f + 0.06f * intensity))
+                            textPaint.maskFilter = BlurMaskFilter(outerRad, BlurMaskFilter.Blur.NORMAL)
+                            textPaint.color = multiplyAlpha(tubeColor, 0.72f * wordAlpha)
+                            canvas.drawText(wordText, x, drawBaselineY, textPaint)
+                            canvas.drawText(wordText, x, drawBaselineY, textPaint)
+
+                            textPaint.strokeWidth = max(2.5f, fontSize * 0.055f)
+                            textPaint.maskFilter = BlurMaskFilter(tightRad, BlurMaskFilter.Blur.NORMAL)
+                            textPaint.color = multiplyAlpha(blendTowardWhite(tubeColor, 0.35f), 0.95f * wordAlpha)
+                            canvas.drawText(wordText, x, drawBaselineY, textPaint)
+
+                            textPaint.maskFilter = null
+                            textPaint.strokeWidth = max(1.8f, fontSize * 0.026f)
+                            textPaint.color = multiplyAlpha(Color.WHITE, wordAlpha)
+                            canvas.drawText(wordText, x, drawBaselineY, textPaint)
+                        }
+
+                        TextDesignStyle.RAINBOW_NEON -> {
+                            // Animated rainbow-spectrum horizontal gradient + matching Gaussian prism bloom
+                            val shift = ((globalTimeSec * 0.45f) % 1f + 1f) % 1f
+                            val rainbowColors = intArrayOf(
+                                multiplyAlpha(Color.HSVToColor(floatArrayOf(((shift * 360f) % 360f), 0.92f, 1f)), wordAlpha),
+                                multiplyAlpha(Color.HSVToColor(floatArrayOf(((shift * 360f + 90f) % 360f), 0.92f, 1f)), wordAlpha),
+                                multiplyAlpha(Color.HSVToColor(floatArrayOf(((shift * 360f + 180f) % 360f), 0.92f, 1f)), wordAlpha),
+                                multiplyAlpha(Color.HSVToColor(floatArrayOf(((shift * 360f + 270f) % 360f), 0.92f, 1f)), wordAlpha)
+                            )
+                            val prismShader = LinearGradient(
+                                x, yCenter, x + max(fontSize, mw.width), yCenter,
+                                rainbowColors, null, Shader.TileMode.CLAMP
+                            )
+                            val outerRad = (fontSize * (0.22f + 0.22f * intensity)).coerceIn(3f, 60f)
+                            val midRad = (fontSize * 0.08f).coerceIn(2f, 24f)
+
+                            textPaint.style = Paint.Style.FILL
+                            textPaint.shader = prismShader
+                            textPaint.color = Color.WHITE
+                            textPaint.maskFilter = BlurMaskFilter(outerRad, BlurMaskFilter.Blur.NORMAL)
+                            canvas.drawText(wordText, x, drawBaselineY, textPaint)
+                            canvas.drawText(wordText, x, drawBaselineY, textPaint)
+
+                            textPaint.maskFilter = BlurMaskFilter(midRad, BlurMaskFilter.Blur.NORMAL)
+                            canvas.drawText(wordText, x, drawBaselineY, textPaint)
+
+                            textPaint.maskFilter = null
+                            canvas.drawText(wordText, x, drawBaselineY, textPaint)
+                            textPaint.shader = null
+                            textPaint.color = Color.argb((125 * wordAlpha).roundToInt().coerceIn(0, 255), 255, 255, 255)
+                            canvas.drawText(wordText, x, drawBaselineY, textPaint)
+                        }
+
+                        TextDesignStyle.GOLD_CHROME -> {
+                            // Luxury multi-stop metallic gold vertical reflection + dark bevel + warm specular glow
+                            val glowRad = (fontSize * (0.14f + 0.14f * intensity)).coerceIn(2f, 36f)
+                            textPaint.style = Paint.Style.FILL
+                            textPaint.maskFilter = BlurMaskFilter(glowRad, BlurMaskFilter.Blur.NORMAL)
+                            textPaint.color = Color.argb((115 * wordAlpha).roundToInt().coerceIn(0, 255), 255, 198, 72)
+                            canvas.drawText(wordText, x, drawBaselineY, textPaint)
+
+                            textPaint.maskFilter = null
+                            textPaint.style = Paint.Style.STROKE
+                            textPaint.strokeWidth = max(2.5f, fontSize * 0.055f)
+                            textPaint.color = Color.argb((235 * wordAlpha).roundToInt().coerceIn(0, 255), 48, 28, 6)
+                            textPaint.setShadowLayer(max(3f, 12f * scaleFactor), 0f, max(2f, 5f * scaleFactor), Color.argb((190 * wordAlpha).roundToInt().coerceIn(0, 255), 0, 0, 0))
+                            canvas.drawText(wordText, x, drawBaselineY, textPaint)
+
+                            textPaint.clearShadowLayer()
+                            textPaint.style = Paint.Style.FILL
+                            textPaint.shader = LinearGradient(
+                                x, yCenter - fontSize * 0.52f, x, yCenter + fontSize * 0.54f,
+                                intArrayOf(
+                                    multiplyAlpha(0xFFFFFCE0.toInt(), wordAlpha),
+                                    multiplyAlpha(0xFFFFD866.toInt(), wordAlpha),
+                                    multiplyAlpha(0xFF9C5E0E.toInt(), wordAlpha),
+                                    multiplyAlpha(0xFFFFE58A.toInt(), wordAlpha),
+                                    multiplyAlpha(0xFF703F05.toInt(), wordAlpha)
+                                ),
+                                floatArrayOf(0f, 0.34f, 0.54f, 0.74f, 1f),
+                                Shader.TileMode.CLAMP
+                            )
+                            textPaint.color = Color.WHITE
+                            canvas.drawText(wordText, x, drawBaselineY, textPaint)
+                        }
+
+                        TextDesignStyle.SILVER_CHROME -> {
+                            // Y2K Liquid Chrome horizon reflection gradient + ice-blue rim glow
+                            val glowRad = (fontSize * (0.14f + 0.14f * intensity)).coerceIn(2f, 36f)
+                            textPaint.style = Paint.Style.FILL
+                            textPaint.maskFilter = BlurMaskFilter(glowRad, BlurMaskFilter.Blur.NORMAL)
+                            textPaint.color = Color.argb((105 * wordAlpha).roundToInt().coerceIn(0, 255), 140, 224, 255)
+                            canvas.drawText(wordText, x, drawBaselineY, textPaint)
+
+                            textPaint.maskFilter = null
+                            textPaint.style = Paint.Style.STROKE
+                            textPaint.strokeWidth = max(2.5f, fontSize * 0.055f)
+                            textPaint.color = Color.argb((235 * wordAlpha).roundToInt().coerceIn(0, 255), 18, 26, 40)
+                            textPaint.setShadowLayer(max(3f, 12f * scaleFactor), 0f, max(2f, 5f * scaleFactor), Color.argb((190 * wordAlpha).roundToInt().coerceIn(0, 255), 0, 0, 0))
+                            canvas.drawText(wordText, x, drawBaselineY, textPaint)
+
+                            textPaint.clearShadowLayer()
+                            textPaint.style = Paint.Style.FILL
+                            textPaint.shader = LinearGradient(
+                                x, yCenter - fontSize * 0.52f, x, yCenter + fontSize * 0.54f,
+                                intArrayOf(
+                                    multiplyAlpha(0xFFFFFFFF.toInt(), wordAlpha),
+                                    multiplyAlpha(0xFFC8E9FF.toInt(), wordAlpha),
+                                    multiplyAlpha(0xFF394863.toInt(), wordAlpha),
+                                    multiplyAlpha(0xFFECF4FF.toInt(), wordAlpha),
+                                    multiplyAlpha(0xFF5D6C87.toInt(), wordAlpha)
+                                ),
+                                floatArrayOf(0f, 0.36f, 0.52f, 0.72f, 1f),
+                                Shader.TileMode.CLAMP
+                            )
+                            textPaint.color = Color.WHITE
+                            canvas.drawText(wordText, x, drawBaselineY, textPaint)
+                        }
+
+                        TextDesignStyle.FIRE_EMBERS -> {
+                            // Blazing Fire Flame: multi-pass molten red/orange bloom + white-yellow-crimson gradient
+                            val flicker = 0.88f + 0.12f * sin(globalTimeSec * 11f + mw.positionInSegment * 1.7f)
+                            val outerRad = (fontSize * (0.24f + 0.24f * intensity)).coerceIn(3f, 64f)
+                            val midRad = (fontSize * 0.10f).coerceIn(2f, 28f)
+
+                            textPaint.style = Paint.Style.FILL
+                            textPaint.maskFilter = BlurMaskFilter(outerRad, BlurMaskFilter.Blur.NORMAL)
+                            textPaint.color = Color.argb((175 * flicker * wordAlpha).roundToInt().coerceIn(0, 255), 255, 58, 16)
+                            canvas.drawText(wordText, x, drawBaselineY - fontSize * 0.04f, textPaint)
+                            canvas.drawText(wordText, x, drawBaselineY, textPaint)
+
+                            textPaint.maskFilter = BlurMaskFilter(midRad, BlurMaskFilter.Blur.NORMAL)
+                            textPaint.color = Color.argb((215 * flicker * wordAlpha).roundToInt().coerceIn(0, 255), 255, 168, 28)
+                            canvas.drawText(wordText, x, drawBaselineY, textPaint)
+
+                            textPaint.maskFilter = null
+                            textPaint.shader = LinearGradient(
+                                x, yCenter - fontSize * 0.52f, x, yCenter + fontSize * 0.52f,
+                                intArrayOf(
+                                    multiplyAlpha(0xFFFFFBE0.toInt(), wordAlpha),
+                                    multiplyAlpha(0xFFFFC93C.toInt(), wordAlpha),
+                                    multiplyAlpha(0xFFFF5E1A.toInt(), wordAlpha),
+                                    multiplyAlpha(0xFFC8142E.toInt(), wordAlpha)
+                                ),
+                                floatArrayOf(0f, 0.35f, 0.72f, 1f),
+                                Shader.TileMode.CLAMP
+                            )
+                            textPaint.color = Color.WHITE
+                            canvas.drawText(wordText, x, drawBaselineY, textPaint)
+                        }
+
+                        TextDesignStyle.DOUBLE_OUTLINE -> {
+                            // Viral Comic Double Sticker: deep drop shadow + outer black stroke + inner white stroke + bold accent fill
+                            val fillCol = if (baseColor == COLOR_WHITE_ARGB) accentColorArgb else baseColor
+                            val outerW = max(5f, fontSize * (0.16f + 0.10f * intensity))
+                            val innerW = max(2.5f, fontSize * (0.075f + 0.045f * intensity))
+
+                            textPaint.style = Paint.Style.STROKE
+                            textPaint.strokeWidth = outerW
+                            textPaint.color = Color.argb((250 * wordAlpha).roundToInt().coerceIn(0, 255), 10, 10, 14)
+                            textPaint.setShadowLayer(max(3f, 10f * scaleFactor), max(2f, 5f * scaleFactor), max(3f, 9f * scaleFactor), Color.argb((220 * wordAlpha).roundToInt().coerceIn(0, 255), 0, 0, 0))
+                            canvas.drawText(wordText, x, drawBaselineY, textPaint)
+
+                            textPaint.clearShadowLayer()
+                            textPaint.strokeWidth = innerW
+                            textPaint.color = multiplyAlpha(Color.WHITE, wordAlpha)
+                            canvas.drawText(wordText, x, drawBaselineY, textPaint)
+
+                            textPaint.style = Paint.Style.FILL
+                            textPaint.color = multiplyAlpha(fillCol, wordAlpha)
+                            canvas.drawText(wordText, x, drawBaselineY, textPaint)
+                        }
+
+                        TextDesignStyle.GLITCH_CYBER -> {
+                            // Sharp Cyber Glitch: asymmetric cyan/magenta offset ghosts + subtle horizontal scan slice
+                            val pulse = sin(globalTimeSec * 19f + mw.positionInSegment * 2.3f)
+                            val glitchShift = max(3f, fontSize * (0.045f + 0.045f * intensity)) * (0.65f + 0.55f * kotlin.math.abs(pulse))
+
+                            textPaint.style = Paint.Style.FILL
+                            textPaint.color = Color.argb((225 * wordAlpha).roundToInt().coerceIn(0, 255), 0, 245, 255)
+                            canvas.drawText(wordText, x - glitchShift, drawBaselineY - glitchShift * 0.18f, textPaint)
+
+                            textPaint.color = Color.argb((225 * wordAlpha).roundToInt().coerceIn(0, 255), 255, 28, 128)
+                            canvas.drawText(wordText, x + glitchShift, drawBaselineY + glitchShift * 0.18f, textPaint)
+
+                            textPaint.color = multiplyAlpha(Color.WHITE, wordAlpha)
+                            canvas.drawText(wordText, x, drawBaselineY, textPaint)
+
+                            // Thin electric scanline accent bar across glitch peak
+                            if (kotlin.math.abs(pulse) > 0.65f) {
+                                val slicePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                                    color = Color.argb((170 * wordAlpha).roundToInt().coerceIn(0, 255), 0, 245, 255)
+                                }
+                                val sy = yCenter + pulse * fontSize * 0.22f
+                                canvas.drawRect(x - glitchShift, sy, x + mw.width + glitchShift, sy + max(1.5f, fontSize * 0.032f), slicePaint)
+                            }
+                        }
+
+                        TextDesignStyle.SOFT_EDITORIAL -> {
+                            textPaint.style = Paint.Style.FILL
+                            textPaint.setShadowLayer(
+                                max(2f, 10f * scaleFactor),
+                                0f,
+                                max(1f, 3f * scaleFactor),
+                                Color.argb((120 * wordAlpha).roundToInt().coerceIn(0, 255), 0, 0, 0)
+                            )
+                            textPaint.color = multiplyAlpha(baseColor, wordAlpha)
                             canvas.drawText(wordText, x, drawBaselineY, textPaint)
                         }
                     }

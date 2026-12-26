@@ -177,11 +177,29 @@ object BodyVfxRenderer {
                 float coreBright = exp(-r * 3.4);
                 core = (streams * pulseDepth * 1.15 + portalRim * 0.9 + coreBright * 0.85);
                 glow = (streams * 0.85 + pulseDepth * 0.55 + portalRim * 0.95 + coreBright * 0.75);
+            } else if (uVfxType == 10) {
+                // Rainbow Hypno Spiral (vibrant crackling rainbow plasma spiral behind subject)
+                float r = length(p);
+                float ang = atan(p.y, p.x + 0.0001);
+                float jitter = sin(ang * 14.0 + t * 5.8) * cos(r * 16.0 - t * 4.2) * 0.20;
+                float phase = ang * 6.0 + r * 12.5 - t * 3.8 + jitter;
+                float ridge = pow(clamp(0.5 + 0.5 * sin(phase), 0.0, 1.0), 2.6);
+                float arc = exp(-abs(sin(phase * 0.5)) * 16.0);
+                float centerFade = smoothstep(0.02, 0.16, r);
+                core = (arc * 0.92 + pow(ridge, 3.2) * 0.70) * centerFade;
+                glow = (ridge * 1.08 + arc * 0.75 + exp(-r * 2.4) * 0.45);
             }
 
             float intensity = clamp(glow, 0.0, 1.25);
-            float whiteMix = clamp(core * 0.88, 0.0, 1.0);
-            float3 rgb = mix(uColor, float3(1.0, 0.96, 1.0), whiteMix);
+            float whiteMix = clamp(core * 0.86, 0.0, 1.0);
+            float3 activeColor = uColor;
+            if (uVfxType == 10) {
+                float rC = length(p);
+                float aC = atan(p.y, p.x + 0.0001);
+                float hue = fract((aC / 6.2831853) + rC * 0.45 - t * 0.30);
+                activeColor = 0.52 + 0.48 * cos(6.2831853 * (hue + float3(0.0, 0.333, 0.667)));
+            }
+            float3 rgb = mix(activeColor, float3(1.0, 0.98, 1.0), whiteMix);
             float alpha = clamp((intensity * 0.78 + whiteMix * 0.55) * uOpacity, 0.0, 1.0);
             return half4(half3(rgb * alpha), half(alpha));
         }
@@ -350,7 +368,7 @@ object BodyVfxRenderer {
                 }
             }
 
-            BodyVfxType.HYPNO_SPIRAL_ELECTRIC, BodyVfxType.HYPNO_VORTEX_PORTAL -> {
+            BodyVfxType.HYPNO_SPIRAL_ELECTRIC, BodyVfxType.HYPNO_VORTEX_PORTAL, BodyVfxType.HYPNO_RAINBOW_SPIRAL -> {
                 paint.style = Paint.Style.STROKE
                 paint.strokeCap = Paint.Cap.ROUND
                 val arms = if (config.bodyVfx == BodyVfxType.HYPNO_SPIRAL_ELECTRIC) 5 else 6
@@ -367,7 +385,12 @@ object BodyVfxRenderer {
                         if (s == 0) p.moveTo(px, py) else p.lineTo(px, py)
                     }
                     paint.strokeWidth = max(10f, minDim * 0.036f)
-                    paint.color = Color.argb((alphaBase * 0.42f).roundToInt(), r, g, b)
+                    if (config.bodyVfx == BodyVfxType.HYPNO_RAINBOW_SPIRAL) {
+                        val h = ((arm.toFloat() / arms) * 360f + t * 90f) % 360f
+                        paint.color = Color.HSVToColor((alphaBase * 0.72f).roundToInt(), floatArrayOf((h + 360f) % 360f, 0.95f, 1.0f))
+                    } else {
+                        paint.color = Color.argb((alphaBase * 0.42f).roundToInt(), r, g, b)
+                    }
                     canvas.drawPath(p, paint)
                     paint.strokeWidth = max(3f, minDim * 0.011f)
                     paint.color = Color.argb((alphaBase * 0.92f).roundToInt(), 255, 248, 255)

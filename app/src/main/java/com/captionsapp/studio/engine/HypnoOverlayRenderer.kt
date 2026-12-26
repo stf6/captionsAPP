@@ -74,6 +74,11 @@ object HypnoOverlayRenderer {
                 float rings = sin(r * (8.0 + uDensity * 1.4) - t * 2.2) * 0.5 + 0.5;
                 float m = (p1 * p2 * 0.5 + 0.5) * 0.68 + rings * 0.32;
                 intensity = smoothstep(0.32, 0.88, m) * (0.45 + 0.55 * edgeSoft);
+            } else if (uType == 6) {
+                // Rainbow Hypno Spiral
+                float wave = sin(a * uDensity + r * 14.5 - t * 3.6 * uDirection);
+                float band = smoothstep(0.02, 0.88, wave * 0.5 + 0.5);
+                intensity = band * (0.40 + 0.60 * coreMask);
             } else {
                 float breath = 0.5 + 0.5 * sin(t * 1.6);
                 float glow = exp(-r * (1.85 - 0.35 * breath));
@@ -81,7 +86,12 @@ object HypnoOverlayRenderer {
                 intensity = clamp(glow * (0.72 + 0.28 * shimmer), 0.0, 1.0);
             }
 
-            float3 tint = mix(uColor, float3(1.0), intensity * 0.28);
+            float3 baseTint = uColor;
+            if (uType == 6) {
+                float hue = fract((a / 6.2831853) + r * 0.42 - t * 0.28 * uDirection);
+                baseTint = 0.5 + 0.5 * cos(6.2831853 * (hue + float3(0.0, 0.333, 0.667)));
+            }
+            float3 tint = mix(baseTint, float3(1.0), intensity * 0.28);
             float alpha = clamp(intensity * uOpacity, 0.0, 1.0);
             return half4(half3(tint * alpha), half(alpha));
         }
@@ -174,7 +184,7 @@ object HypnoOverlayRenderer {
         canvas.translate(cx, cy)
 
         when (config.type) {
-            HypnoOverlayType.SPIRAL, HypnoOverlayType.VORTEX -> {
+            HypnoOverlayType.SPIRAL, HypnoOverlayType.VORTEX, HypnoOverlayType.RAINBOW_SPIRAL -> {
                 val arms = max(2, config.density)
                 paint.strokeWidth = max(4f, min(w, h) * 0.025f)
                 val spin = t * 2.2f * dir
@@ -189,6 +199,11 @@ object HypnoOverlayRenderer {
                         val x = rad * cos(ang)
                         val y = rad * sin(ang)
                         if (s == 0) path.moveTo(x, y) else path.lineTo(x, y)
+                    }
+                    if (config.type == HypnoOverlayType.RAINBOW_SPIRAL) {
+                        val hue = ((arm.toFloat() / arms) * 360f + t * 85f) % 360f
+                        val c = Color.HSVToColor(alpha, floatArrayOf((hue + 360f) % 360f, 0.92f, 1.0f))
+                        paint.color = c
                     }
                     canvas.drawPath(path, paint)
                 }

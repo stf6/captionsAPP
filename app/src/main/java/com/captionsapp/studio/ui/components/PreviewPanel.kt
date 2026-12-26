@@ -363,7 +363,10 @@ fun PreviewPanel(
             state.style.animationType == TextAnimationType.FLOAT_WAVE ||
             state.style.designStyle == TextDesignStyle.TV_RETRO ||
             state.style.designStyle == TextDesignStyle.LUMINESCENT ||
-            state.style.designStyle == TextDesignStyle.LOVE_HEARTS
+            state.style.designStyle == TextDesignStyle.LOVE_HEARTS ||
+            state.style.designStyle == TextDesignStyle.RAINBOW_NEON ||
+            state.style.designStyle == TextDesignStyle.GLITCH_CYBER ||
+            state.style.designStyle == TextDesignStyle.FIRE_EMBERS
         )
 
     LaunchedEffect(needsContinuousIdleClock) {

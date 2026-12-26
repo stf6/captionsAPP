@@ -144,6 +144,11 @@ class HypnoGlEffect(
                     float rings = sin(r * (8.0 + dens * 1.4) - t * 2.2) * 0.5 + 0.5;
                     float m = (p1 * p2 * 0.5 + 0.5) * 0.68 + rings * 0.32;
                     return smoothstep(0.32, 0.88, m) * (0.45 + 0.55 * edgeSoft);
+                } else if (uType == 6) {
+                    // Rainbow Hypno Spiral
+                    float wave = sin(a * dens + r * 14.5 - t * 3.6 * dir);
+                    float band = smoothstep(0.02, 0.88, wave * 0.5 + 0.5);
+                    return band * (0.40 + 0.60 * coreMask);
                 } else {
                     // Soft Dreamy Aura
                     float breath = 0.5 + 0.5 * sin(t * 1.6);
@@ -192,7 +197,14 @@ class HypnoGlEffect(
 
                 float t = uTime * uSpeed;
                 float intensity = computePattern(centered, t, uDensity, uDirection);
-                vec3 tint = mix(uColor, vec3(1.0), intensity * 0.28);
+                vec3 baseTint = uColor;
+                if (uType == 6) {
+                    float rH = length(centered);
+                    float aH = atan(centered.y, centered.x + 0.000001);
+                    float hue = fract((aH / 6.2831853) + rH * 0.42 - t * 0.28 * uDirection);
+                    baseTint = 0.5 + 0.5 * cos(6.2831853 * (hue + vec3(0.0, 0.333, 0.667)));
+                }
+                vec3 tint = mix(baseTint, vec3(1.0), intensity * 0.28);
                 float alpha = clamp(intensity * uOpacity, 0.0, 1.0);
 
                 vec3 finalRgb = blendColor(baseSample.rgb, tint, alpha);

@@ -114,21 +114,32 @@ enum class TextDesignStyle(val label: String) {
     CLEAN("Clean Classic"),
     OUTLINE("Bold Sticker"),
     NEON("Neon Glow"),
+    HOLLOW_NEON("Hollow Neon"),
+    RAINBOW_NEON("Rainbow Neon"),
     GLASS_PILL("Frosted Pill"),
     HIGHLIGHT_BOX("Accent Box"),
     GRADIENT("Gradient Fill"),
+    GOLD_CHROME("Gold Chrome"),
+    SILVER_CHROME("Liquid Chrome"),
+    FIRE_EMBERS("Fire Flame"),
     DEPTH_3D("3D Pop"),
     INFLATED_3D("Inflated 3D"),
+    DOUBLE_OUTLINE("Comic Double"),
     TV_RETRO("TV Retro"),
+    GLITCH_CYBER("Cyber Glitch"),
     LUMINESCENT("Luminescent"),
-    LOVE_HEARTS("Love Hearts")
+    LOVE_HEARTS("Love Hearts"),
+    SOFT_EDITORIAL("Editorial Box")
 }
 
 enum class TextAnimationType(val label: String) {
     NONE("Static"),
     POP("Spring Bounce"),
+    ZOOM_PUNCH("Zoom Punch"),
     SLIDE_UP("Slide Up"),
     BLUR_REVEAL("Blur Reveal"),
+    CINEMATIC_TRACK("Letter Expand"),
+    GLITCH_IN("Glitch In"),
     TYPEWRITER("Typing Title"),
     WORD_REVEAL("Word Reveal"),
     KARAOKE_POP("Karaoke Pop"),
@@ -145,7 +156,11 @@ enum class TextGradientTheme(
     PEACH_GOLD("Peach → Gold", 0xFFFFF1A8.toInt(), 0xFFFFAE70.toInt(), 0xFFFF7BAC.toInt()),
     CYBER_CYAN("Cyan → Violet", 0xFF7EE8FA.toInt(), 0xFF80A4FF.toInt(), 0xFFD27BFF.toInt()),
     MINT_AURORA("Mint → Sky", 0xFFA6FFCB.toInt(), 0xFF56F0E0.toInt(), 0xFF6BA8FF.toInt()),
-    ROSE_PEARL("Pearl → Rose", 0xFFFFFFFF.toInt(), 0xFFFFD1F3.toInt(), 0xFFF47AD4.toInt())
+    ROSE_PEARL("Pearl → Rose", 0xFFFFFFFF.toInt(), 0xFFFFD1F3.toInt(), 0xFFF47AD4.toInt()),
+    SUNSET_FIRE("Sunset Fire", 0xFFFFE66D.toInt(), 0xFFFF6B4A.toInt(), 0xFFE91E63.toInt()),
+    ELECTRIC_LIME("Electric Lime", 0xFFD4FF4D.toInt(), 0xFF47F0FF.toInt(), 0xFF6C63FF.toInt()),
+    ROYAL_GOLD("Royal Gold", 0xFFFFF7CC.toInt(), 0xFFFFCA4B.toInt(), 0xFFB67418.toInt()),
+    RAINBOW_PRISM("Rainbow Prism", 0xFFFF4FD8.toInt(), 0xFFFFE066.toInt(), 0xFF47F0FF.toInt())
 }
 
 data class TextTemplatePreset(
@@ -310,6 +325,165 @@ val FILMORA_TEXT_TEMPLATES: List<TextTemplatePreset> = listOf(
         isBold = false,
         preferredFontId = "system_sans",
         designIntensity = 68f
+    ),
+    TextTemplatePreset(
+        id = "tpl_rainbow_neon",
+        label = "Rainbow Prism",
+        category = "Neon",
+        sampleText = "PRISM",
+        designStyle = TextDesignStyle.RAINBOW_NEON,
+        animationType = TextAnimationType.FLOAT_WAVE,
+        isBold = true,
+        isItalic = true,
+        preferredFontId = "system_sans",
+        designIntensity = 88f,
+        accentColorArgb = 0xFFFF4FD8.toInt(),
+        preferredCase = TextCaseMode.UPPER
+    ),
+    TextTemplatePreset(
+        id = "tpl_hollow_pink_tube",
+        label = "Hollow Pink Neon",
+        category = "Neon",
+        sampleText = "GLOW",
+        designStyle = TextDesignStyle.HOLLOW_NEON,
+        animationType = TextAnimationType.BLUR_REVEAL,
+        isBold = true,
+        preferredFontId = "system_sans",
+        designIntensity = 86f,
+        accentColorArgb = 0xFFFF4FD8.toInt(),
+        preferredCase = TextCaseMode.UPPER
+    ),
+    TextTemplatePreset(
+        id = "tpl_hollow_cyan_tube",
+        label = "Hollow Cyan Tube",
+        category = "Neon",
+        sampleText = "PULSE",
+        designStyle = TextDesignStyle.HOLLOW_NEON,
+        animationType = TextAnimationType.POP,
+        isBold = true,
+        isItalic = true,
+        preferredFontId = "system_sans",
+        designIntensity = 86f,
+        accentColorArgb = 0xFF47F0FF.toInt(),
+        preferredCase = TextCaseMode.UPPER
+    ),
+    TextTemplatePreset(
+        id = "tpl_gold_chrome",
+        label = "Luxury Gold Chrome",
+        category = "Metallic",
+        sampleText = "LUXURY",
+        designStyle = TextDesignStyle.GOLD_CHROME,
+        animationType = TextAnimationType.CINEMATIC_TRACK,
+        isBold = true,
+        preferredFontId = "dm_serif",
+        designIntensity = 84f,
+        accentColorArgb = 0xFFFFD166.toInt(),
+        preferredCase = TextCaseMode.UPPER
+    ),
+    TextTemplatePreset(
+        id = "tpl_liquid_chrome",
+        label = "Y2K Liquid Chrome",
+        category = "Metallic",
+        sampleText = "CHROME",
+        designStyle = TextDesignStyle.SILVER_CHROME,
+        animationType = TextAnimationType.ZOOM_PUNCH,
+        isBold = true,
+        isItalic = true,
+        preferredFontId = "system_sans",
+        designIntensity = 85f,
+        accentColorArgb = 0xFF9CEBFF.toInt(),
+        preferredCase = TextCaseMode.UPPER
+    ),
+    TextTemplatePreset(
+        id = "tpl_fire_flame",
+        label = "Blazing Fire Glow",
+        category = "Glow",
+        sampleText = "FLAME",
+        designStyle = TextDesignStyle.FIRE_EMBERS,
+        animationType = TextAnimationType.ZOOM_PUNCH,
+        isBold = true,
+        preferredFontId = "system_sans",
+        designIntensity = 90f,
+        accentColorArgb = 0xFFFF6B2B.toInt(),
+        preferredCase = TextCaseMode.UPPER
+    ),
+    TextTemplatePreset(
+        id = "tpl_comic_double",
+        label = "Comic Double Pop",
+        category = "Viral",
+        sampleText = "BAM!",
+        designStyle = TextDesignStyle.DOUBLE_OUTLINE,
+        animationType = TextAnimationType.KARAOKE_POP,
+        isBold = true,
+        preferredFontId = "system_sans",
+        designIntensity = 84f,
+        accentColorArgb = 0xFFFFE066.toInt(),
+        preferredCase = TextCaseMode.UPPER
+    ),
+    TextTemplatePreset(
+        id = "tpl_cyber_glitch",
+        label = "Cyber Glitch Slice",
+        category = "Retro",
+        sampleText = "GLITCH",
+        designStyle = TextDesignStyle.GLITCH_CYBER,
+        animationType = TextAnimationType.GLITCH_IN,
+        isBold = true,
+        preferredFontId = "system_sans",
+        designIntensity = 88f,
+        accentColorArgb = 0xFF47F0FF.toInt(),
+        preferredCase = TextCaseMode.UPPER
+    ),
+    TextTemplatePreset(
+        id = "tpl_rose_neon_bloom",
+        label = "Hot Pink Bloom",
+        category = "Neon",
+        sampleText = "DREAM",
+        designStyle = TextDesignStyle.NEON,
+        animationType = TextAnimationType.POP,
+        isBold = true,
+        isItalic = true,
+        preferredFontId = "system_sans",
+        designIntensity = 90f,
+        accentColorArgb = 0xFFFF4FD8.toInt(),
+        preferredCase = TextCaseMode.UPPER
+    ),
+    TextTemplatePreset(
+        id = "tpl_violet_neon",
+        label = "Violet Trance",
+        category = "Neon",
+        sampleText = "TRANCE",
+        designStyle = TextDesignStyle.NEON,
+        animationType = TextAnimationType.BLUR_REVEAL,
+        isBold = true,
+        preferredFontId = "system_sans",
+        designIntensity = 88f,
+        accentColorArgb = 0xFFB98BFF.toInt(),
+        preferredCase = TextCaseMode.UPPER
+    ),
+    TextTemplatePreset(
+        id = "tpl_inflated_cyan",
+        label = "Inflated Bubble Ice",
+        category = "3D",
+        sampleText = "Bubble",
+        designStyle = TextDesignStyle.INFLATED_3D,
+        animationType = TextAnimationType.POP,
+        isBold = true,
+        preferredFontId = "system_sans",
+        designIntensity = 82f,
+        accentColorArgb = 0xFF47F0FF.toInt()
+    ),
+    TextTemplatePreset(
+        id = "tpl_editorial_vogue",
+        label = "Editorial Vogue",
+        category = "Viral",
+        sampleText = "Editorial",
+        designStyle = TextDesignStyle.SOFT_EDITORIAL,
+        animationType = TextAnimationType.CINEMATIC_TRACK,
+        isBold = false,
+        isItalic = true,
+        preferredFontId = "playfair",
+        designIntensity = 72f,
+        accentColorArgb = 0xFFFFD1F3.toInt()
     )
 )
 
@@ -337,7 +511,8 @@ enum class HypnoOverlayType(val label: String, val shaderId: Int) {
     RINGS("Pulse Rings", 2),
     VORTEX("Vortex Tunnel", 3),
     MANDALA("Sacred Mandala", 4),
-    AURA("Dreamy Aura", 5)
+    AURA("Dreamy Aura", 5),
+    RAINBOW_SPIRAL("Rainbow Spiral", 6)
 }
 
 enum class HypnoBlendMode(val label: String, val shaderId: Int) {
@@ -368,7 +543,8 @@ enum class BodyVfxType(val label: String, val shaderId: Int) {
     HYPNO_SPIRAL_ELECTRIC("Electric Hypno Spiral", 6),
     HYPNO_HEART_TUNNEL("Hypno Heart Tunnel", 7),
     HYPNO_PULSE_RINGS("Electric Hypno Rings", 8),
-    HYPNO_VORTEX_PORTAL("Plasma Vortex Portal", 9)
+    HYPNO_VORTEX_PORTAL("Plasma Vortex Portal", 9),
+    HYPNO_RAINBOW_SPIRAL("Rainbow Hypno Spiral", 10)
 }
 
 data class DepthMaskConfig(
@@ -602,6 +778,48 @@ val BUILTIN_STYLE_PRESETS: List<StylePreset> = listOf(
             textBehindPerson = true,
             hypnoBehindPerson = true,
             bodyVfx = BodyVfxType.HYPNO_SPIRAL_ELECTRIC,
+            vfxOpacity = 92f,
+            vfxSpeed = 1.0f,
+            vfxColorArgb = 0xFFFF4FD8.toInt(),
+            maskThreshold = 0.52f,
+            edgeSoftness = 0.14f
+        ),
+        transitionType = TransitionType.PINK_FLASH,
+        transitionDurationMs = 150L,
+        ambientPreset = AmbientPreset.THETA_6HZ,
+        ambientVolume = 42f,
+        ambientFadeEdges = true
+    ),
+    StylePreset(
+        id = "builtin_rainbow_hypno_depth",
+        name = "Rainbow Hypno Depth",
+        isBuiltIn = true,
+        accentColorArgb = 0xFFFF4FD8.toInt(),
+        splitMode = SplitMode.ONE,
+        wordsPerClip = 1,
+        textCase = TextCaseMode.UPPER,
+        style = CaptionStyle(
+            fontId = "system_sans",
+            isBold = true,
+            isItalic = true,
+            fontSizePx = 152f,
+            posXPercent = 50f,
+            posYPercent = 38f,
+            shadowStrength = 40f,
+            letterSpacingEm = 0.02f,
+            popAnim = false,
+            dimBackground = false,
+            designStyle = TextDesignStyle.RAINBOW_NEON,
+            animationType = TextAnimationType.FLOAT_WAVE,
+            designIntensity = 88f
+        ),
+        focus = FocusPointConfig(enabled = false),
+        hypno = HypnoOverlayConfig(type = HypnoOverlayType.NONE),
+        depth = DepthMaskConfig(
+            enabled = true,
+            textBehindPerson = true,
+            hypnoBehindPerson = true,
+            bodyVfx = BodyVfxType.HYPNO_RAINBOW_SPIRAL,
             vfxOpacity = 92f,
             vfxSpeed = 1.0f,
             vfxColorArgb = 0xFFFF4FD8.toInt(),

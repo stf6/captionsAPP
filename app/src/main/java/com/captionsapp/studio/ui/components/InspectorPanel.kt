@@ -108,7 +108,7 @@ import kotlin.math.roundToInt
 import kotlin.math.roundToLong
 
 private val MintBadge = Color(0xFF7FFFD4)
-private val TEMPLATE_CATEGORIES = listOf("All", "Glow", "3D", "Retro", "Love", "Viral")
+private val TEMPLATE_CATEGORIES = listOf("All", "Neon", "Glow", "Metallic", "3D", "Retro", "Love", "Viral")
 
 private val PALETTE_COLORS: List<Int> = listOf(
     COLOR_WHITE_ARGB,
@@ -586,6 +586,7 @@ fun InspectorPanel(
                         BodyVfxType.HEART_AURA
                     )
                     val hypnoBgCards = listOf(
+                        BodyVfxType.HYPNO_RAINBOW_SPIRAL,
                         BodyVfxType.HYPNO_SPIRAL_ELECTRIC,
                         BodyVfxType.HYPNO_HEART_TUNNEL,
                         BodyVfxType.HYPNO_PULSE_RINGS,
@@ -644,6 +645,9 @@ fun InspectorPanel(
                                         },
                                         modifier = Modifier.weight(1f)
                                     )
+                                }
+                                if (pair.size == 1) {
+                                    Spacer(Modifier.weight(1f))
                                 }
                             }
                         }
@@ -1703,6 +1707,191 @@ private fun FilmoraTextTemplateCard(
                     )
                 }
 
+                TextDesignStyle.HOLLOW_NEON -> {
+                    Box(
+                        modifier = Modifier
+                            .size(width = 88.dp, height = 28.dp)
+                            .background(Brush.radialGradient(listOf(accent.copy(alpha = 0.35f), Color.Transparent)))
+                    )
+                    Text(
+                        text = template.sampleText,
+                        color = accent,
+                        fontSize = 19.sp,
+                        fontFamily = fontFamily,
+                        fontWeight = FontWeight.Black,
+                        fontStyle = fontStyle,
+                        maxLines = 1,
+                        style = TextStyle(shadow = Shadow(color = accent, offset = Offset.Zero, blurRadius = 18f))
+                    )
+                    Text(
+                        text = template.sampleText,
+                        color = Color(0xFF13141C),
+                        fontSize = 18.sp,
+                        fontFamily = fontFamily,
+                        fontWeight = FontWeight.Bold,
+                        fontStyle = fontStyle,
+                        maxLines = 1
+                    )
+                }
+
+                TextDesignStyle.RAINBOW_NEON -> {
+                    Box(
+                        modifier = Modifier
+                            .size(width = 96.dp, height = 30.dp)
+                            .background(
+                                Brush.horizontalGradient(
+                                    listOf(Color(0x44FF4FD8), Color(0x44FFD166), Color(0x4447E8FF))
+                                )
+                            )
+                    )
+                    Text(
+                        text = template.sampleText,
+                        fontSize = 19.sp,
+                        fontFamily = fontFamily,
+                        fontWeight = FontWeight.Black,
+                        fontStyle = fontStyle,
+                        maxLines = 1,
+                        style = TextStyle(
+                            brush = Brush.horizontalGradient(
+                                listOf(Color(0xFFFF4FD8), Color(0xFFFFE066), Color(0xFF5CE8B5), Color(0xFF47E8FF))
+                            ),
+                            shadow = Shadow(color = Color(0xFFFF4FD8), offset = Offset.Zero, blurRadius = 16f)
+                        )
+                    )
+                }
+
+                TextDesignStyle.GOLD_CHROME -> {
+                    Text(
+                        text = template.sampleText,
+                        fontSize = 18.sp,
+                        fontFamily = fontFamily,
+                        fontWeight = FontWeight.Black,
+                        maxLines = 1,
+                        style = TextStyle(
+                            brush = Brush.verticalGradient(
+                                listOf(Color(0xFFFFFCE0), Color(0xFFFFD866), Color(0xFF9C5E0E), Color(0xFFFFE58A))
+                            ),
+                            shadow = Shadow(color = Color(0xAAFFCA4B), offset = Offset(0f, 2f), blurRadius = 12f)
+                        )
+                    )
+                }
+
+                TextDesignStyle.SILVER_CHROME -> {
+                    Text(
+                        text = template.sampleText,
+                        fontSize = 18.sp,
+                        fontFamily = fontFamily,
+                        fontWeight = FontWeight.Black,
+                        fontStyle = fontStyle,
+                        maxLines = 1,
+                        style = TextStyle(
+                            brush = Brush.verticalGradient(
+                                listOf(Color.White, Color(0xFFC8E9FF), Color(0xFF394863), Color(0xFFECF4FF))
+                            ),
+                            shadow = Shadow(color = Color(0x998CE0FF), offset = Offset(0f, 2f), blurRadius = 12f)
+                        )
+                    )
+                }
+
+                TextDesignStyle.FIRE_EMBERS -> {
+                    Box(
+                        modifier = Modifier
+                            .size(width = 92.dp, height = 30.dp)
+                            .background(Brush.radialGradient(listOf(Color(0x55FF5E1A), Color.Transparent)))
+                    )
+                    Text(
+                        text = template.sampleText,
+                        fontSize = 19.sp,
+                        fontFamily = fontFamily,
+                        fontWeight = FontWeight.Black,
+                        maxLines = 1,
+                        style = TextStyle(
+                            brush = Brush.verticalGradient(
+                                listOf(Color(0xFFFFFBE0), Color(0xFFFFC93C), Color(0xFFFF5E1A), Color(0xFFC8142E))
+                            ),
+                            shadow = Shadow(color = Color(0xFFFF4500), offset = Offset.Zero, blurRadius = 18f)
+                        )
+                    )
+                }
+
+                TextDesignStyle.DOUBLE_OUTLINE -> {
+                    Text(
+                        text = template.sampleText,
+                        color = Color.Black,
+                        fontSize = 19.sp,
+                        fontFamily = fontFamily,
+                        fontWeight = FontWeight.Black,
+                        maxLines = 1,
+                        modifier = Modifier.offset(x = 2.dp, y = 2.dp)
+                    )
+                    Text(
+                        text = template.sampleText,
+                        color = Color.White,
+                        fontSize = 19.sp,
+                        fontFamily = fontFamily,
+                        fontWeight = FontWeight.Black,
+                        maxLines = 1,
+                        modifier = Modifier.offset(x = 0.8.dp, y = 0.8.dp)
+                    )
+                    Text(
+                        text = template.sampleText,
+                        color = accent,
+                        fontSize = 19.sp,
+                        fontFamily = fontFamily,
+                        fontWeight = FontWeight.Black,
+                        maxLines = 1
+                    )
+                }
+
+                TextDesignStyle.GLITCH_CYBER -> {
+                    Text(
+                        text = template.sampleText,
+                        color = Color(0xDD00F5FF),
+                        fontSize = 18.sp,
+                        fontFamily = fontFamily,
+                        fontWeight = FontWeight.Black,
+                        maxLines = 1,
+                        modifier = Modifier.offset(x = (-2.5).dp, y = (-0.5).dp)
+                    )
+                    Text(
+                        text = template.sampleText,
+                        color = Color(0xDDFF1C80),
+                        fontSize = 18.sp,
+                        fontFamily = fontFamily,
+                        fontWeight = FontWeight.Black,
+                        maxLines = 1,
+                        modifier = Modifier.offset(x = 2.5.dp, y = 0.5.dp)
+                    )
+                    Text(
+                        text = template.sampleText,
+                        color = Color.White,
+                        fontSize = 18.sp,
+                        fontFamily = fontFamily,
+                        fontWeight = FontWeight.Black,
+                        maxLines = 1
+                    )
+                }
+
+                TextDesignStyle.SOFT_EDITORIAL -> {
+                    Box(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(4.dp))
+                            .background(Color(0xCC0A0A0E))
+                            .border(1.dp, accent.copy(alpha = 0.8f), RoundedCornerShape(4.dp))
+                            .padding(horizontal = 9.dp, vertical = 4.dp)
+                    ) {
+                        Text(
+                            text = template.sampleText,
+                            color = Color.White,
+                            fontSize = 15.sp,
+                            fontFamily = FontFamily.Serif,
+                            fontStyle = FontStyle.Italic,
+                            fontWeight = FontWeight.Medium,
+                            maxLines = 1
+                        )
+                    }
+                }
+
                 TextDesignStyle.CLEAN -> {
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Text(
@@ -1756,6 +1945,7 @@ private fun BodyVfxPreviewCard(
         BodyVfxType.HYPNO_HEART_TUNNEL -> Triple(Color(0xFFFF5EBF), "\uD83D\uDC9E", "Heart Tunnel")
         BodyVfxType.HYPNO_PULSE_RINGS -> Triple(Color(0xFF7EE8FA), "\u26A1", "Hypno Rings")
         BodyVfxType.HYPNO_VORTEX_PORTAL -> Triple(Color(0xFFB98BFF), "\uD83D\uDD2E", "Vortex Portal")
+        BodyVfxType.HYPNO_RAINBOW_SPIRAL -> Triple(Color(0xFFFF4FD8), "\uD83C\uDF08", "Rainbow Spiral")
         BodyVfxType.NONE -> Triple(PinkAccent, "", "")
     }
 
@@ -1772,9 +1962,22 @@ private fun BodyVfxPreviewCard(
                 .height(66.dp)
                 .clip(RoundedCornerShape(10.dp))
                 .background(
-                    Brush.radialGradient(
-                        colors = listOf(accent.copy(alpha = 0.34f), Color(0xFF12131B))
-                    )
+                    if (vfx == BodyVfxType.HYPNO_RAINBOW_SPIRAL) {
+                        Brush.sweepGradient(
+                            colors = listOf(
+                                Color(0x66FF4FD8),
+                                Color(0x66FFD166),
+                                Color(0x665CE8B5),
+                                Color(0x6647E8FF),
+                                Color(0x66A77BFF),
+                                Color(0x66FF4FD8)
+                            )
+                        )
+                    } else {
+                        Brush.radialGradient(
+                            colors = listOf(accent.copy(alpha = 0.34f), Color(0xFF12131B))
+                        )
+                    }
                 )
                 .border(
                     width = if (selected) 2.dp else 1.dp,
