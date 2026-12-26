@@ -64,6 +64,7 @@ import com.captionsapp.studio.model.AspectRatioOption
 import com.captionsapp.studio.model.ExportProgressState
 import com.captionsapp.studio.model.buildTimeline
 import com.captionsapp.studio.ui.components.ClipsPanel
+import com.captionsapp.studio.ui.components.GalleryVideoPickerDialog
 import com.captionsapp.studio.ui.components.InspectorPanel
 import com.captionsapp.studio.ui.components.PreviewPanel
 import com.captionsapp.studio.ui.theme.BgDark
@@ -77,6 +78,11 @@ import com.captionsapp.studio.ui.theme.TextMuted
 import com.captionsapp.studio.ui.theme.TextPrimary
 import com.captionsapp.studio.viewmodel.EditorViewModel
 
+private enum class GalleryPickerMode {
+    MULTI_CLIPS,
+    VOICE_VIDEO
+}
+
 @Composable
 fun EditorScreen(viewModel: EditorViewModel = viewModel()) {
     val state by viewModel.uiState.collectAsState()
@@ -84,6 +90,7 @@ fun EditorScreen(viewModel: EditorViewModel = viewModel()) {
     val seekRequestMs by viewModel.seekRequestMs.collectAsState()
 
     var activeClipId by remember { mutableStateOf<String?>(null) }
+    var galleryPickerMode by remember { mutableStateOf<GalleryPickerMode?>(null) }
     val snackbarHostState = remember { SnackbarHostState() }
 
     val timelinePlan = remember(
@@ -104,7 +111,7 @@ fun EditorScreen(viewModel: EditorViewModel = viewModel()) {
         buildTimeline(state)
     }
 
-    val videoPickerLauncher = rememberLauncherForActivityResult(
+    val systemVideoPickerLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenMultipleDocuments()
     ) { uris ->
         if (uris.isNotEmpty()) viewModel.importVideos(uris)
@@ -128,7 +135,7 @@ fun EditorScreen(viewModel: EditorViewModel = viewModel()) {
         if (uri != null) viewModel.pickVoiceFromAudioFile(uri)
     }
 
-    val voiceVideoPickerLauncher = rememberLauncherForActivityResult(
+    val systemVoiceVideoPickerLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenDocument()
     ) { uri ->
         if (uri != null) viewModel.pickVoiceFromVideoFile(uri)
@@ -180,7 +187,7 @@ fun EditorScreen(viewModel: EditorViewModel = viewModel()) {
                         segments = timelinePlan.segments,
                         activeClipId = activeClipId,
                         viewModel = viewModel,
-                        onPickVideos = { videoPickerLauncher.launch(arrayOf("video/*")) },
+                        onPickVideos = { galleryPickerMode = GalleryPickerMode.MULTI_CLIPS },
                         modifier = Modifier
                             .width(324.dp)
                             .fillMaxHeight()
@@ -213,7 +220,7 @@ fun EditorScreen(viewModel: EditorViewModel = viewModel()) {
                         onPickCustomFont = { fontPickerLauncher.launch(arrayOf("*/*")) },
                         onPickCustomAudio = { audioPickerLauncher.launch(arrayOf("audio/*")) },
                         onPickVoiceAudio = { voiceAudioPickerLauncher.launch(arrayOf("audio/*")) },
-                        onPickVoiceVideo = { voiceVideoPickerLauncher.launch(arrayOf("video/*")) },
+                        onPickVoiceVideo = { galleryPickerMode = GalleryPickerMode.VOICE_VIDEO },
                         modifier = Modifier
                             .width(348.dp)
                             .fillMaxHeight()
@@ -274,7 +281,7 @@ fun EditorScreen(viewModel: EditorViewModel = viewModel()) {
                             segments = timelinePlan.segments,
                             activeClipId = activeClipId,
                             viewModel = viewModel,
-                            onPickVideos = { videoPickerLauncher.launch(arrayOf("video/*")) },
+                            onPickVideos = { galleryPickerMode = GalleryPickerMode.MULTI_CLIPS },
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .weight(0.55f)
@@ -288,7 +295,7 @@ fun EditorScreen(viewModel: EditorViewModel = viewModel()) {
                             onPickCustomFont = { fontPickerLauncher.launch(arrayOf("*/*")) },
                             onPickCustomAudio = { audioPickerLauncher.launch(arrayOf("audio/*")) },
                             onPickVoiceAudio = { voiceAudioPickerLauncher.launch(arrayOf("audio/*")) },
-                            onPickVoiceVideo = { voiceVideoPickerLauncher.launch(arrayOf("video/*")) },
+                            onPickVoiceVideo = { galleryPickerMode = GalleryPickerMode.VOICE_VIDEO },
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .weight(0.55f)
@@ -297,6 +304,38 @@ fun EditorScreen(viewModel: EditorViewModel = viewModel()) {
                 }
             }
         }
+    }
+
+    when (galleryPickerMode) {
+        GalleryPickerMode.MULTI_CLIPS -> {
+            GalleryVideoPickerDialog(
+                multiSelect = true,
+                title = "Select Video Clips",
+                confirmLabelPrefix = "Import",
+                onDismiss = { galleryPickerMode = null },
+                onFallbackSystemPicker = { systemVideoPickerLauncher.launch(arrayOf("video/*")) },
+                onConfirmSelection = { uris ->
+                    galleryPickerMode = null
+                    viewModel.importVideos(uris)
+                }
+            )
+        }
+
+        GalleryPickerMode.VOICE_VIDEO -> {
+            GalleryVideoPickerDialog(
+                multiSelect = false,
+                title = "Pick Video for Voice Audio",
+                confirmLabelPrefix = "Use Video Audio",
+                onDismiss = { galleryPickerMode = null },
+                onFallbackSystemPicker = { systemVoiceVideoPickerLauncher.launch(arrayOf("video/*")) },
+                onConfirmSelection = { uris ->
+                    galleryPickerMode = null
+                    uris.firstOrNull()?.let { viewModel.pickVoiceFromVideoFile(it) }
+                }
+            )
+        }
+
+        null -> Unit
     }
 
     ExportStateDialog(

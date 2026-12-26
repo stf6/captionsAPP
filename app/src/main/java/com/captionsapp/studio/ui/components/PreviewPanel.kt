@@ -71,9 +71,11 @@ import androidx.media3.exoplayer.trackselection.DefaultTrackSelector
 import androidx.media3.ui.PlayerView
 import com.captionsapp.studio.R
 import com.captionsapp.studio.engine.OverlayCanvasRenderer
+import com.captionsapp.studio.model.ActiveTimelinePosition
 import com.captionsapp.studio.model.AmbientPreset
 import com.captionsapp.studio.model.EditorUiState
 import com.captionsapp.studio.model.HypnoOverlayType
+import com.captionsapp.studio.model.TextAnimationType
 import com.captionsapp.studio.model.TimelineEntry
 import com.captionsapp.studio.model.TimelinePlan
 import com.captionsapp.studio.model.VideoClip
@@ -92,7 +94,7 @@ import kotlin.math.abs
 import kotlin.math.max
 import kotlin.math.roundToLong
 
-// Dual-ExoPlayer Pre-Roll Ping-Pong Preview + Dynamic Trim-Slice Playback + Synced Meditative & Voiceover Audio + GPU Hypno
+// Dual-ExoPlayer Pre-Roll Ping-Pong Preview + Dynamic Trim-Slice Playback + Synced Meditative & Voiceover Audio + GPU Hypno + Live Text Anim Preview
 @OptIn(UnstableApi::class)
 @Composable
 fun PreviewPanel(
@@ -114,7 +116,8 @@ fun PreviewPanel(
     val context = LocalContext.current
     var isPlaying by remember { mutableStateOf(false) }
     var currentTimeMs by remember { mutableLongStateOf(0L) }
-    var idleHypnoClockMs by remember { mutableLongStateOf(0L) }
+    var idleEffectClockMs by remember { mutableLongStateOf(0L) }
+    var animReplayElapsedMs by remember { mutableStateOf<Long?>(null) }
     var isScrubbing by remember { mutableStateOf(false) }
     var activeSlot by remember { mutableIntStateOf(0) }
     var activeEntryIdx by remember { mutableIntStateOf(-1) }
@@ -155,7 +158,6 @@ fun PreviewPanel(
         }
     }
 
-    // Audio-only ExoPlayer for the selected Voiceover / Video-Audio track (video track disabled so zero GPU cost!)
     val voicePlayer = remember(context) {
         val voiceSelector = DefaultTrackSelector(context).apply {
             setParameters(buildUponParameters().setTrackTypeDisabled(C.TRACK_TYPE_VIDEO, true))
@@ -191,6 +193,7 @@ fun PreviewPanel(
 
     LaunchedEffect(isPlaying) {
         onPlayingChanged(isPlaying)
+        if (isPlaying) animReplayElapsedMs = null
     }
 
     LaunchedEffect(state.ambientPreviewUri, state.ambient.preset) {
@@ -229,7 +232,6 @@ fun PreviewPanel(
         }
     }
 
-    // Load & sync dedicated Voiceover track (supports separate audio file OR video file!)
     val voiceUri = state.voice.sourceUri
     val voiceMixEnabled by rememberUpdatedState(state.voice.includeInMix && voiceUri != null)
     val voiceVolumeLinear by rememberUpdatedState((state.voice.volume / 100f).coerceIn(0f, 1f))
@@ -269,15 +271,39 @@ fun PreviewPanel(
         }
     }
 
-    LaunchedEffect(isPlaying, state.hypno.type) {
-        if (!isPlaying && state.hypno.type != HypnoOverlayType.NONE) {
+    // Continuous idle animation loop when paused for GPU Hypno overlays OR Soft Wave text animation
+    val needsContinuousIdleClock =
+        !isPlaying && (state.hypno.type != HypnoOverlayType.NONE || state.style.animationType == TextAnimationType.FLOAT_WAVE)
+
+    LaunchedEffect(needsContinuousIdleClock) {
+        if (needsContinuousIdleClock) {
             var lastTick = System.currentTimeMillis()
-            while (!isPlaying && state.hypno.type != HypnoOverlayType.NONE) {
+            while (needsContinuousIdleClock) {
                 val now = System.currentTimeMillis()
-                idleHypnoClockMs += (now - lastTick).coerceIn(0L, 60L)
+                idleEffectClockMs += (now - lastTick).coerceIn(0L, 60L)
                 lastTick = now
                 delay(16L)
             }
+        }
+    }
+
+    // One-shot live animation preview when the user selects a CapCut text animation while paused
+    LaunchedEffect(state.style.animationType) {
+        if (!isPlaying && state.style.animationType != TextAnimationType.NONE &&
+            state.style.animationType != TextAnimationType.FLOAT_WAVE
+        ) {
+            val start = System.currentTimeMillis()
+            while (!isPlaying) {
+                val elapsed = System.currentTimeMillis() - start
+                if (elapsed > 920L) {
+                    animReplayElapsedMs = null
+                    break
+                }
+                animReplayElapsedMs = elapsed
+                delay(16L)
+            }
+        } else {
+            animReplayElapsedMs = null
         }
     }
 
@@ -400,7 +426,6 @@ fun PreviewPanel(
         jumpToGlobalTime(req, keepPlaying = false)
     }
 
-    // 60fps playhead & pre-rolled 0ms ping-pong handoff loop
     LaunchedEffect(isPlaying, plan, isScrubbing) {
         if (!isPlaying || isScrubbing || plan.entries.isEmpty()) return@LaunchedEffect
 
@@ -511,10 +536,18 @@ fun PreviewPanel(
     val latestFrameH by rememberUpdatedState(frameHeightPx)
     val latestOnUpdateFraming by rememberUpdatedState(onUpdateFraming)
 
-    val overlayTimeMs = if (isPlaying) currentTimeMs else currentTimeMs + idleHypnoClockMs
+    val overlayTimeMs = if (isPlaying) currentTimeMs else currentTimeMs + idleEffectClockMs
     val activeVoiceSegment = remember(plan.isVoiceSynced, plan.voiceSegments, currentTimeMs) {
         if (plan.isVoiceSynced) findVoiceSegmentAt(plan.voiceSegments, currentTimeMs) else null
     }
+
+    val replayMs = animReplayElapsedMs
+    val displayActivePos: ActiveTimelinePosition? = if (replayMs != null && activePosition != null) {
+        activePosition.copy(localTimeMs = replayMs)
+    } else {
+        activePosition
+    }
+    val settledAtRest = !isPlaying && !isScrubbing && replayMs == null
 
     Surface(
         modifier = modifier,
@@ -663,12 +696,18 @@ fun PreviewPanel(
                             .fillMaxSize()
                             .zIndex(5f)
                     ) {
+                        val effectiveGlobalMs = when {
+                            replayMs != null && plan.isVoiceSynced && activeVoiceSegment != null ->
+                                activeVoiceSegment.startMs + replayMs
+                            plan.isVoiceSynced && isPlaying -> currentTimeMs
+                            else -> overlayTimeMs
+                        }
                         OverlayCanvasRenderer.drawOverlay(
                             canvas = drawContext.canvas.nativeCanvas,
                             width = size.width.toInt(),
                             height = size.height.toInt(),
                             context = context,
-                            active = activePosition,
+                            active = displayActivePos,
                             previewWordsFallback = previewFallbackWords,
                             style = state.style,
                             fontOption = fontOption,
@@ -676,12 +715,13 @@ fun PreviewPanel(
                             focusEmojiBitmap = focusEmojiBitmap,
                             transitionType = state.transitionType,
                             transitionDurationMs = state.transitionDurationMs,
-                            globalTimeMs = if (plan.isVoiceSynced) currentTimeMs else overlayTimeMs,
+                            globalTimeMs = effectiveGlobalMs,
                             hypnoForPreview = state.hypno,
                             voiceSegment = activeVoiceSegment,
                             isVoiceSynced = plan.isVoiceSynced,
                             activeWordHighlight = state.voice.activeWordHighlight,
-                            accentColorArgb = state.accentColorArgb
+                            accentColorArgb = state.accentColorArgb,
+                            settledPreviewOverride = settledAtRest
                         )
                     }
                 }

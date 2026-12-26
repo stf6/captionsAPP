@@ -48,6 +48,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
@@ -67,7 +68,10 @@ import com.captionsapp.studio.model.PaintMode
 import com.captionsapp.studio.model.SplitMode
 import com.captionsapp.studio.model.StylePreset
 import com.captionsapp.studio.model.StyledWord
+import com.captionsapp.studio.model.TextAnimationType
 import com.captionsapp.studio.model.TextCaseMode
+import com.captionsapp.studio.model.TextDesignStyle
+import com.captionsapp.studio.model.TextGradientTheme
 import com.captionsapp.studio.model.TransitionType
 import com.captionsapp.studio.ui.theme.BgDark
 import com.captionsapp.studio.ui.theme.BorderDark
@@ -157,7 +161,7 @@ fun InspectorPanel(
                     .verticalScroll(rememberScrollState()),
                 verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
-                // 0. Phase 3A: 1-Tap Saved Style Presets
+                // 0. 1-Tap Saved Style Presets
                 SectionCard(title = "Style Presets (1-Tap Looks)") {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
@@ -241,7 +245,142 @@ fun InspectorPanel(
                     }
                 }
 
-                // 2. Phase 3B: Offline English Voice-to-Caption AI (Separate Audio OR Video Audio)
+                // 2. CapCut & Filmora Animated Text Designs (v0.6.0)
+                SectionCard(title = "Animated Text Designs (CapCut FX)") {
+                    Text("Quick 1-Tap Text Looks", color = TextMuted, fontSize = 11.sp)
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        CompactSecondaryButton("Sticker Pop") {
+                            viewModel.applyQuickTextTemplate(
+                                label = "Sticker Pop",
+                                design = TextDesignStyle.OUTLINE,
+                                anim = TextAnimationType.POP,
+                                isBold = true,
+                                intensity = 72f
+                            )
+                        }
+                        CompactSecondaryButton("Neon Blur") {
+                            viewModel.applyQuickTextTemplate(
+                                label = "Neon Blur",
+                                design = TextDesignStyle.NEON,
+                                anim = TextAnimationType.BLUR_REVEAL,
+                                isBold = false,
+                                intensity = 70f
+                            )
+                        }
+                        CompactSecondaryButton("Accent Karaoke") {
+                            viewModel.applyQuickTextTemplate(
+                                label = "Accent Karaoke",
+                                design = TextDesignStyle.HIGHLIGHT_BOX,
+                                anim = TextAnimationType.KARAOKE_POP,
+                                isBold = true,
+                                intensity = 75f
+                            )
+                        }
+                        CompactSecondaryButton("Gradient Wave") {
+                            viewModel.applyQuickTextTemplate(
+                                label = "Gradient Wave",
+                                design = TextDesignStyle.GRADIENT,
+                                anim = TextAnimationType.FLOAT_WAVE,
+                                isBold = false,
+                                intensity = 65f,
+                                gradientTheme = TextGradientTheme.PINK_LAVENDER
+                            )
+                        }
+                        CompactSecondaryButton("3D Slide Hook") {
+                            viewModel.applyQuickTextTemplate(
+                                label = "3D Slide Hook",
+                                design = TextDesignStyle.DEPTH_3D,
+                                anim = TextAnimationType.SLIDE_UP,
+                                isBold = true,
+                                intensity = 75f
+                            )
+                        }
+                    }
+
+                    Text("Text Design Style", color = TextMuted, fontSize = 11.sp)
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        TextDesignStyle.entries.forEach { dStyle ->
+                            SelectablePill(
+                                label = dStyle.label,
+                                selected = state.style.designStyle == dStyle,
+                                onClick = { viewModel.setTextDesignStyle(dStyle) }
+                            )
+                        }
+                    }
+
+                    if (state.style.designStyle == TextDesignStyle.GRADIENT) {
+                        Text("Gradient Palette", color = TextMuted, fontSize = 11.sp)
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            TextGradientTheme.entries.forEach { gTheme ->
+                                val active = state.style.gradientTheme == gTheme
+                                Row(
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(7.dp))
+                                        .background(if (active) PinkAccent.copy(alpha = 0.2f) else BgDark)
+                                        .border(1.dp, if (active) PinkAccent else BorderDark, RoundedCornerShape(7.dp))
+                                        .clickable { viewModel.setTextGradientTheme(gTheme) }
+                                        .padding(horizontal = 8.dp, vertical = 5.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                ) {
+                                    Box(
+                                        modifier = Modifier
+                                            .size(14.dp)
+                                            .clip(CircleShape)
+                                            .background(
+                                                Brush.linearGradient(
+                                                    listOf(Color(gTheme.startArgb), Color(gTheme.midArgb), Color(gTheme.endArgb))
+                                                )
+                                            )
+                                    )
+                                    Text(
+                                        text = gTheme.label,
+                                        color = if (active) PinkAccent else TextMuted,
+                                        fontSize = 10.sp,
+                                        fontWeight = if (active) FontWeight.Bold else FontWeight.Medium
+                                    )
+                                }
+                            }
+                        }
+                    }
+
+                    Text("Text Animation (60fps)", color = TextMuted, fontSize = 11.sp)
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        TextAnimationType.entries.forEach { aType ->
+                            SelectablePill(
+                                label = aType.label,
+                                selected = state.style.animationType == aType,
+                                onClick = { viewModel.setTextAnimationType(aType) }
+                            )
+                        }
+                    }
+
+                    if (state.style.designStyle != TextDesignStyle.CLEAN ||
+                        state.style.animationType == TextAnimationType.FLOAT_WAVE
+                    ) {
+                        LabeledSlider(
+                            label = "FX / Outline / Glow Strength",
+                            valueText = "${state.style.designIntensity.roundToInt()}%",
+                            value = state.style.designIntensity,
+                            range = 15f..100f,
+                            onValueChange = { viewModel.setTextDesignIntensity(it) }
+                        )
+                    }
+                }
+
+                // 3. Offline English Voice-to-Caption AI (Separate Audio OR Video Audio)
                 SectionCard(title = "Voice-to-Caption AI (Offline EN)") {
                     val v = state.voice
                     val busy = v.isDownloadingModel || v.isTranscribing
@@ -273,7 +412,6 @@ fun InspectorPanel(
                         }
                     }
 
-                    // Pick separate audio OR pick audio from any video file
                     FlowRow(
                         horizontalArrangement = Arrangement.spacedBy(6.dp),
                         verticalArrangement = Arrangement.spacedBy(6.dp)
@@ -290,7 +428,6 @@ fun InspectorPanel(
                         )
                     }
 
-                    // 1-tap audio extraction from any already-imported timeline clip
                     if (state.clips.isNotEmpty()) {
                         val uniqueClips = remember(state.clips) { state.clips.distinctBy { it.sourceKey } }
                         Text("Or use audio from an imported clip:", color = TextMuted, fontSize = 10.sp)
@@ -309,7 +446,6 @@ fun InspectorPanel(
                         }
                     }
 
-                    // Selected voice source badge
                     if (v.sourceUri != null) {
                         Box(
                             modifier = Modifier
@@ -338,7 +474,6 @@ fun InspectorPanel(
                         }
                     }
 
-                    // Download / Transcribe progress or primary Transcribe button
                     if (busy) {
                         Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
                             Row(
@@ -390,7 +525,6 @@ fun InspectorPanel(
                         Text(v.statusText, color = TextMuted, fontSize = 10.sp)
                     }
 
-                    // Script Lock + Re-Align
                     if (v.sourceUri != null) {
                         Row(
                             modifier = Modifier.fillMaxWidth(),
@@ -407,7 +541,6 @@ fun InspectorPanel(
                             }
                         }
 
-                        // Timing Mode & Active-Word Highlight
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.spacedBy(6.dp),
@@ -428,7 +561,6 @@ fun InspectorPanel(
                             }
                         }
 
-                        // Voiceover Mix & Volume
                         InlineCheck("Include voice audio in preview & export", v.includeInMix) {
                             viewModel.setVoiceIncludeInMix(it)
                         }
@@ -445,7 +577,7 @@ fun InspectorPanel(
                     }
                 }
 
-                // 3. Per-Word Color Styling
+                // 4. Per-Word Color Styling
                 SectionCard(title = "Word Colors (Tap any word)") {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
@@ -525,7 +657,7 @@ fun InspectorPanel(
                     }
                 }
 
-                // 4. Center Focus Point
+                // 5. Center Focus Point
                 SectionCard(title = "Center Focus Point (iOS Emoji)") {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
@@ -642,7 +774,7 @@ fun InspectorPanel(
                     }
                 }
 
-                // 5. 60fps GPU Hypno Overlays
+                // 6. 60fps GPU Hypno Overlays
                 SectionCard(title = "Hypno Overlays (60fps GPU)") {
                     FlowRow(
                         horizontalArrangement = Arrangement.spacedBy(6.dp),
@@ -720,7 +852,7 @@ fun InspectorPanel(
                     }
                 }
 
-                // 6. Meditative & Binaural Audio Studio
+                // 7. Meditative & Binaural Audio Studio
                 SectionCard(title = "Meditative & Binaural Audio") {
                     FlowRow(
                         horizontalArrangement = Arrangement.spacedBy(6.dp),
@@ -783,7 +915,7 @@ fun InspectorPanel(
                     }
                 }
 
-                // 7. Typography & Custom Fonts
+                // 8. Typography & Custom Fonts
                 SectionCard(title = "Typography & Fonts") {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
@@ -813,7 +945,6 @@ fun InspectorPanel(
                     ) {
                         InlineCheck("Bold", state.style.isBold) { viewModel.setBold(it) }
                         InlineCheck("Italic", state.style.isItalic) { viewModel.setItalic(it) }
-                        InlineCheck("Pop-In", state.style.popAnim) { viewModel.setPopAnim(it) }
                         InlineCheck("Dim BG", state.style.dimBackground) { viewModel.setDimBackground(it) }
                     }
 
@@ -850,7 +981,7 @@ fun InspectorPanel(
                     )
                 }
 
-                // 8. Clip Transitions
+                // 9. Clip Transitions
                 SectionCard(title = "Clip Transitions") {
                     FlowRow(
                         horizontalArrangement = Arrangement.spacedBy(6.dp),
@@ -960,7 +1091,7 @@ private fun SaveStylePresetDialog(
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text(
-                    text = "Saves your current font, caption size/layout, accent color, focus point, hypno overlay, clip transition, and ambient audio.",
+                    text = "Saves your current font, text design & animation, accent color, focus point, hypno overlay, clip transition, and ambient audio.",
                     color = TextMuted,
                     fontSize = 12.sp
                 )

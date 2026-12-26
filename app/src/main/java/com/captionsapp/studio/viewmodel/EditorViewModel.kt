@@ -32,7 +32,10 @@ import com.captionsapp.studio.model.HypnoOverlayType
 import com.captionsapp.studio.model.PaintMode
 import com.captionsapp.studio.model.SplitMode
 import com.captionsapp.studio.model.StylePreset
+import com.captionsapp.studio.model.TextAnimationType
 import com.captionsapp.studio.model.TextCaseMode
+import com.captionsapp.studio.model.TextDesignStyle
+import com.captionsapp.studio.model.TextGradientTheme
 import com.captionsapp.studio.model.TimedWord
 import com.captionsapp.studio.model.TransitionType
 import com.captionsapp.studio.model.VideoClip
@@ -224,7 +227,6 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
                         0L
                     }
                     if (durUs > 0L) return durUs / 1000L
-                    // Fallback to MediaMetadataRetriever when container omits track duration
                     val mmr = MediaMetadataRetriever()
                     return try {
                         mmr.setDataSource(getApplication(), uri)
@@ -237,7 +239,7 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
                     }
                 }
             }
-            null // No audio track found
+            null
         } catch (_: Throwable) {
             null
         } finally {
@@ -1681,6 +1683,73 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
         }
     }
 
+    // ---------- CapCut & Filmora Animated Text Designs ----------
+    fun setTextDesignStyle(design: TextDesignStyle) {
+        _uiState.update {
+            it.copy(
+                style = it.style.copy(designStyle = design),
+                activePresetId = null
+            )
+        }
+    }
+
+    fun setTextAnimationType(anim: TextAnimationType) {
+        _uiState.update {
+            it.copy(
+                style = it.style.copy(
+                    animationType = anim,
+                    popAnim = anim == TextAnimationType.POP
+                ),
+                activePresetId = null
+            )
+        }
+    }
+
+    fun setTextDesignIntensity(intensity: Float) {
+        _uiState.update {
+            it.copy(
+                style = it.style.copy(designIntensity = intensity.coerceIn(15f, 100f)),
+                activePresetId = null
+            )
+        }
+    }
+
+    fun setTextGradientTheme(theme: TextGradientTheme) {
+        _uiState.update {
+            it.copy(
+                style = it.style.copy(
+                    designStyle = TextDesignStyle.GRADIENT,
+                    gradientTheme = theme
+                ),
+                activePresetId = null
+            )
+        }
+    }
+
+    fun applyQuickTextTemplate(
+        label: String,
+        design: TextDesignStyle,
+        anim: TextAnimationType,
+        isBold: Boolean,
+        intensity: Float = 70f,
+        gradientTheme: TextGradientTheme? = null
+    ) {
+        _uiState.update { st ->
+            st.copy(
+                style = st.style.copy(
+                    designStyle = design,
+                    animationType = anim,
+                    popAnim = anim == TextAnimationType.POP,
+                    isBold = isBold,
+                    designIntensity = intensity,
+                    gradientTheme = gradientTheme ?: st.style.gradientTheme
+                ),
+                activePresetId = null,
+                statusMessage = "Applied text look: $label"
+            )
+        }
+    }
+
     // ---------- Typography & Custom Font Import ----------
     fun setFontId(fontId: String) {
         _uiState.update { it.copy(style = it.style.copy(fontId = fontId), activePresetId = null) }
@@ -1711,7 +1780,15 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     fun setPopAnim(enabled: Boolean) {
-        _uiState.update { it.copy(style = it.style.copy(popAnim = enabled), activePresetId = null) }
+        _uiState.update {
+            it.copy(
+                style = it.style.copy(
+                    popAnim = enabled,
+                    animationType = if (enabled) TextAnimationType.POP else if (it.style.animationType == TextAnimationType.POP) TextAnimationType.NONE else it.style.animationType
+                ),
+                activePresetId = null
+            )
+        }
     }
 
     fun setDimBackground(enabled: Boolean) {
