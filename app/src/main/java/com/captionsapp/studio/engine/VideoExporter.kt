@@ -38,6 +38,8 @@ import com.captionsapp.studio.model.AmbientPreset
 import com.captionsapp.studio.model.EditorUiState
 import com.captionsapp.studio.model.FocusMode
 import com.captionsapp.studio.model.HypnoOverlayType
+import com.captionsapp.studio.model.TextAnimationType
+import com.captionsapp.studio.model.TextDesignStyle
 import com.captionsapp.studio.model.TransitionType
 import com.captionsapp.studio.model.buildTimeline
 import com.captionsapp.studio.model.computeCoverBaseScales
@@ -153,7 +155,6 @@ object VideoExporter {
             null
         }
 
-        // 1. Meditative / Custom Ambient Audio Track (looping)
         var tempAmbientWav: File? = null
         val ambientSequence: EditedMediaItemSequence? = when (state.ambient.preset) {
             AmbientPreset.NONE -> null
@@ -192,7 +193,6 @@ object VideoExporter {
             }
         }
 
-        // 2. Voiceover Track (from separate audio clip OR extracted from a video file, clipped to timeline length)
         val voiceUri = state.voice.sourceUri
         val voiceSequence: EditedMediaItemSequence? = if (voiceUri != null && state.voice.includeInMix) {
             val voiceEndMs = if (state.voice.sourceDurationMs > 0L) {
@@ -239,6 +239,8 @@ object VideoExporter {
         val needsDynamicRedrawPerFrame =
             plan.isVoiceSynced ||
                 state.style.popAnim ||
+                state.style.animationType != TextAnimationType.NONE ||
+                state.style.designStyle == TextDesignStyle.HIGHLIGHT_BOX ||
                 (state.focus.enabled && state.focus.pulse) ||
                 state.transitionType != TransitionType.NONE
 
@@ -288,7 +290,8 @@ object VideoExporter {
                     voiceSegment = voiceSeg,
                     isVoiceSynced = plan.isVoiceSynced,
                     activeWordHighlight = state.voice.activeWordHighlight,
-                    accentColorArgb = state.accentColorArgb
+                    accentColorArgb = state.accentColorArgb,
+                    settledPreviewOverride = false
                 )
 
                 return buffers[bufIdx]

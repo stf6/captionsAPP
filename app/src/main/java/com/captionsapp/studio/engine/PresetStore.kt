@@ -11,13 +11,14 @@ import com.captionsapp.studio.model.HypnoOverlayConfig
 import com.captionsapp.studio.model.HypnoOverlayType
 import com.captionsapp.studio.model.SplitMode
 import com.captionsapp.studio.model.StylePreset
+import com.captionsapp.studio.model.TextAnimationType
 import com.captionsapp.studio.model.TextCaseMode
+import com.captionsapp.studio.model.TextDesignStyle
+import com.captionsapp.studio.model.TextGradientTheme
 import com.captionsapp.studio.model.TransitionType
 import org.json.JSONArray
 import org.json.JSONObject
 
-// Lightweight zero-dependency local persistence for user-created 1-tap Style Presets
-// and auto-restoration of the last active look across app launches.
 object PresetStore {
     private const val PREFS_NAME = "captionsapp_style_presets_v1"
     private const val KEY_USER_PRESETS = "user_presets_json"
@@ -98,6 +99,10 @@ object PresetStore {
             put("letterSpacingEm", p.style.letterSpacingEm.toDouble())
             put("popAnim", p.style.popAnim)
             put("dimBackground", p.style.dimBackground)
+            put("designStyle", p.style.designStyle.name)
+            put("animationType", p.style.animationType.name)
+            put("designIntensity", p.style.designIntensity.toDouble())
+            put("gradientTheme", p.style.gradientTheme.name)
         }
 
         val focusObj = JSONObject().apply {
@@ -144,6 +149,8 @@ object PresetStore {
 
         val s = obj.optJSONObject("style")
         val captionStyle = if (s != null) {
+            val legacyPop = s.optBoolean("popAnim", false)
+            val animFallback = if (legacyPop) TextAnimationType.POP else TextAnimationType.NONE
             CaptionStyle(
                 fontId = s.optString("fontId", "libre_baskerville"),
                 isBold = s.optBoolean("isBold", false),
@@ -152,8 +159,12 @@ object PresetStore {
                 posYPercent = s.optDouble("posYPercent", 50.0).toFloat().coerceIn(15f, 85f),
                 shadowStrength = s.optDouble("shadowStrength", 35.0).toFloat().coerceIn(0f, 100f),
                 letterSpacingEm = s.optDouble("letterSpacingEm", -0.01).toFloat().coerceIn(-0.08f, 0.25f),
-                popAnim = s.optBoolean("popAnim", false),
-                dimBackground = s.optBoolean("dimBackground", false)
+                popAnim = legacyPop,
+                dimBackground = s.optBoolean("dimBackground", false),
+                designStyle = safeEnum(s.optString("designStyle"), TextDesignStyle.CLEAN),
+                animationType = safeEnum(s.optString("animationType"), animFallback),
+                designIntensity = s.optDouble("designIntensity", 65.0).toFloat().coerceIn(15f, 100f),
+                gradientTheme = safeEnum(s.optString("gradientTheme"), TextGradientTheme.PINK_LAVENDER)
             )
         } else CaptionStyle()
 

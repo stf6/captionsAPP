@@ -58,6 +58,39 @@ enum class CaptionTimingMode(val label: String) {
     VOICE_SYNCED("Voice-Synced")
 }
 
+enum class TextDesignStyle(val label: String) {
+    CLEAN("Clean Classic"),
+    OUTLINE("Bold Sticker"),
+    NEON("Neon Glow"),
+    GLASS_PILL("Frosted Pill"),
+    HIGHLIGHT_BOX("Accent Box"),
+    GRADIENT("Gradient Fill"),
+    DEPTH_3D("3D Pop")
+}
+
+enum class TextAnimationType(val label: String) {
+    NONE("Static"),
+    POP("Spring Bounce"),
+    SLIDE_UP("Slide Up"),
+    BLUR_REVEAL("Blur Reveal"),
+    WORD_REVEAL("Word Reveal"),
+    KARAOKE_POP("Karaoke Pop"),
+    FLOAT_WAVE("Soft Wave")
+}
+
+enum class TextGradientTheme(
+    val label: String,
+    val startArgb: Int,
+    val midArgb: Int,
+    val endArgb: Int
+) {
+    PINK_LAVENDER("Pink → Lavender", 0xFFFFB6EC.toInt(), 0xFFF47AD4.toInt(), 0xFFB98BFF.toInt()),
+    PEACH_GOLD("Peach → Gold", 0xFFFFF1A8.toInt(), 0xFFFFAE70.toInt(), 0xFFFF7BAC.toInt()),
+    CYBER_CYAN("Cyan → Violet", 0xFF7EE8FA.toInt(), 0xFF80A4FF.toInt(), 0xFFD27BFF.toInt()),
+    MINT_AURORA("Mint → Sky", 0xFFA6FFCB.toInt(), 0xFF56F0E0.toInt(), 0xFF6BA8FF.toInt()),
+    ROSE_PEARL("Pearl → Rose", 0xFFFFFFFF.toInt(), 0xFFFFD1F3.toInt(), 0xFFF47AD4.toInt())
+}
+
 enum class TransitionType(val label: String) {
     NONE("Hard Cut"),
     DIP_BLACK("Soft Black Dip"),
@@ -211,7 +244,10 @@ val BUILTIN_STYLE_PRESETS: List<StylePreset> = listOf(
             shadowStrength = 40f,
             letterSpacingEm = -0.01f,
             popAnim = false,
-            dimBackground = true
+            dimBackground = true,
+            designStyle = TextDesignStyle.NEON,
+            animationType = TextAnimationType.BLUR_REVEAL,
+            designIntensity = 60f
         ),
         focus = FocusPointConfig(
             enabled = false,
@@ -239,6 +275,35 @@ val BUILTIN_STYLE_PRESETS: List<StylePreset> = listOf(
         ambientFadeEdges = true
     ),
     StylePreset(
+        id = "builtin_capcut_viral_pop",
+        name = "Viral Sticker Pop",
+        isBuiltIn = true,
+        accentColorArgb = 0xFFFFE066.toInt(),
+        splitMode = SplitMode.THREE,
+        textCase = TextCaseMode.UPPER,
+        style = CaptionStyle(
+            fontId = "system_sans",
+            isBold = true,
+            isItalic = false,
+            fontSizePx = 112f,
+            posYPercent = 54f,
+            shadowStrength = 55f,
+            letterSpacingEm = 0.01f,
+            popAnim = true,
+            dimBackground = false,
+            designStyle = TextDesignStyle.OUTLINE,
+            animationType = TextAnimationType.KARAOKE_POP,
+            designIntensity = 72f
+        ),
+        focus = FocusPointConfig(enabled = false),
+        hypno = HypnoOverlayConfig(type = HypnoOverlayType.NONE),
+        transitionType = TransitionType.NONE,
+        transitionDurationMs = 140L,
+        ambientPreset = AmbientPreset.NONE,
+        ambientVolume = 40f,
+        ambientFadeEdges = true
+    ),
+    StylePreset(
         id = "builtin_minimal_white",
         name = "Minimal White Reels",
         isBuiltIn = true,
@@ -254,7 +319,10 @@ val BUILTIN_STYLE_PRESETS: List<StylePreset> = listOf(
             shadowStrength = 45f,
             letterSpacingEm = 0.0f,
             popAnim = true,
-            dimBackground = false
+            dimBackground = false,
+            designStyle = TextDesignStyle.CLEAN,
+            animationType = TextAnimationType.SLIDE_UP,
+            designIntensity = 60f
         ),
         focus = FocusPointConfig(enabled = false),
         hypno = HypnoOverlayConfig(type = HypnoOverlayType.NONE),
@@ -280,7 +348,11 @@ val BUILTIN_STYLE_PRESETS: List<StylePreset> = listOf(
             shadowStrength = 38f,
             letterSpacingEm = -0.01f,
             popAnim = false,
-            dimBackground = true
+            dimBackground = true,
+            designStyle = TextDesignStyle.GRADIENT,
+            animationType = TextAnimationType.FLOAT_WAVE,
+            designIntensity = 65f,
+            gradientTheme = TextGradientTheme.ROSE_PEARL
         ),
         focus = FocusPointConfig(
             enabled = true,
@@ -323,7 +395,10 @@ val BUILTIN_STYLE_PRESETS: List<StylePreset> = listOf(
             shadowStrength = 50f,
             letterSpacingEm = 0.01f,
             popAnim = false,
-            dimBackground = true
+            dimBackground = true,
+            designStyle = TextDesignStyle.GLASS_PILL,
+            animationType = TextAnimationType.BLUR_REVEAL,
+            designIntensity = 60f
         ),
         focus = FocusPointConfig(
             enabled = true,
@@ -448,7 +523,11 @@ data class CaptionStyle(
     val shadowStrength: Float = 35f,
     val letterSpacingEm: Float = -0.01f,
     val popAnim: Boolean = false,
-    val dimBackground: Boolean = false
+    val dimBackground: Boolean = false,
+    val designStyle: TextDesignStyle = TextDesignStyle.CLEAN,
+    val animationType: TextAnimationType = TextAnimationType.NONE,
+    val designIntensity: Float = 65f,
+    val gradientTheme: TextGradientTheme = TextGradientTheme.PINK_LAVENDER
 )
 
 data class FocusPointConfig(
@@ -583,7 +662,6 @@ fun parseCaptions(
     return words to segments
 }
 
-// Groups voice-timed words into display phrases while preserving per-word styling & exact ms bounds.
 fun buildVoiceSegments(
     styledWords: List<StyledWord>,
     timedWords: List<TimedWord>,
@@ -610,7 +688,6 @@ fun buildVoiceSegments(
 
     val segments = mutableListOf<VoiceCaptionSegment>()
     if (splitMode == SplitMode.LINES) {
-        // Respect line breaks from styledWords' segmentIndex OR split on pauses > 450ms / 5 words
         var chunk = mutableListOf<StyledTimedWord>()
         for (i in combined.indices) {
             val item = combined[i]
@@ -661,7 +738,6 @@ fun buildVoiceSegments(
         }
     }
 
-    // Bridge tiny visual gaps (< 180ms) between adjacent voice segments so captions never flicker
     return segments.mapIndexed { idx, seg ->
         val next = segments.getOrNull(idx + 1)
         val bridgedEnd = if (next != null && next.startMs > seg.endMs && next.startMs - seg.endMs <= 180L) {
@@ -734,7 +810,6 @@ fun buildTimeline(state: EditorUiState): TimelinePlan {
     var cursor = 0L
 
     if (voiceActive && state.loopClipsToCaptions) {
-        // Loop visual clips smoothly to cover the full voiceover/transcript duration!
         val voiceEndMs = max(
             state.voice.sourceDurationMs,
             voiceSegments.lastOrNull()?.endMs ?: 0L
