@@ -1,0 +1,71 @@
+name: Build Android APK
+
+on:
+  push:
+    branches: ["main"]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Set up Gradle 8.7
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: "8.7"
+
+      - name: Bundle offline Google Serif Fonts
+        run: |
+          mkdir -p app/src/main/assets/fonts
+          curl -fLsS -o app/src/main/assets/fonts/LibreBaskerville-Regular.ttf \
+            "https://raw.githubusercontent.com/google/fonts/main/ofl/librebaskerville/LibreBaskerville-Regular.ttf" || true
+          curl -fLsS -o app/src/main/assets/fonts/PlayfairDisplay-Regular.ttf \
+            "https://raw.githubusercontent.com/google/fonts/main/ofl/playfairdisplay/PlayfairDisplay%5Bwght%5D.ttf" || true
+          curl -fLsS -o app/src/main/assets/fonts/DMSerifDisplay-Regular.ttf \
+            "https://raw.githubusercontent.com/google/fonts/main/ofl/dmserifdisplay/DMSerifDisplay-Regular.ttf" || true
+          curl -fLsS -o app/src/main/assets/fonts/CormorantGaramond-SemiBold.ttf \
+            "https://raw.githubusercontent.com/google/fonts/main/ofl/cormorantgaramond/CormorantGaramond-SemiBold.ttf" || true
+          ls -lh app/src/main/assets/fonts
+
+      - name: Build Debug APK
+        run: gradle assembleDebug --no-daemon --stacktrace
+
+      - name: Prepare APK artifact
+        run: |
+          mkdir -p release_out
+          cp app/build/outputs/apk/debug/app-debug.apk release_out/CaptionsAPP-latest.apk
+          ls -lh release_out/CaptionsAPP-latest.apk
+
+      - name: Upload APK Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: CaptionsAPP-APK
+          path: release_out/CaptionsAPP-latest.apk
+          retention-days: 30
+
+      - name: Publish APK to GitHub Releases
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          TAG="latest"
+          TITLE="CaptionsAPP Latest Build (${GITHUB_SHA::7})"
+          NOTES="Automated Android APK build from commit ${GITHUB_SHA::7}. Download **CaptionsAPP-latest.apk** below and install on your Android device."
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" release_out/CaptionsAPP-latest.apk --clobber
+            gh release edit "$TAG" --title "$TITLE" --notes "$NOTES"
+          else
+            gh release create "$TAG" release_out/CaptionsAPP-latest.apk --title "$TITLE" --notes "$NOTES"
+          fi
