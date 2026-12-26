@@ -6,6 +6,7 @@ import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
@@ -24,6 +25,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
@@ -31,7 +33,10 @@ import androidx.compose.material.icons.filled.ArrowDownward
 import androidx.compose.material.icons.filled.ArrowUpward
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.ContentCopy
+import androidx.compose.material.icons.filled.DragHandle
 import androidx.compose.material.icons.filled.Movie
+import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Checkbox
@@ -42,10 +47,14 @@ import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -56,6 +65,7 @@ import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.onSizeChanged
@@ -63,6 +73,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.zIndex
 import com.captionsapp.studio.model.CaptionSegment
 import com.captionsapp.studio.model.EditorUiState
 import com.captionsapp.studio.model.VideoClip
@@ -76,6 +87,7 @@ import com.captionsapp.studio.ui.theme.PinkAccent
 import com.captionsapp.studio.ui.theme.TextMuted
 import com.captionsapp.studio.ui.theme.TextPrimary
 import com.captionsapp.studio.viewmodel.EditorViewModel
+import kotlin.math.abs
 import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.roundToLong
@@ -90,6 +102,12 @@ fun ClipsPanel(
     onPickVideos: () -> Unit,
     modifier: Modifier = Modifier
 ) {
+    val lazyListState = rememberLazyListState()
+    var draggedClipId by remember { mutableStateOf<String?>(null) }
+    var dragOffsetY by remember { mutableFloatStateOf(0f) }
+    var moveDialogFromIdx by remember { mutableStateOf<Int?>(null) }
+    val latestClips by rememberUpdatedState(state.clips)
+
     Surface(
         modifier = modifier,
         color = PanelDark,
@@ -235,7 +253,7 @@ fun ClipsPanel(
                 }
             }
 
-            // Clips List
+            // Clips List (Drag handle ≡ to reorder freely, or tap # badge to jump to any slot)
             if (state.clips.isEmpty()) {
                 Box(
                     modifier = Modifier
@@ -259,6 +277,7 @@ fun ClipsPanel(
                 }
             } else {
                 LazyColumn(
+                    state = lazyListState,
                     modifier = Modifier
                         .fillMaxWidth()
                         .weight(1f),
@@ -268,28 +287,141 @@ fun ClipsPanel(
                         val assignedText = remember(segments, state.loopClipsToCaptions, state.clips.size, idx) {
                             buildAssignedCaptionPreview(segments, state.loopClipsToCaptions, state.clips.size, idx)
                         }
+                        val isDragging = draggedClipId == clip.id
+
                         ClipCardItem(
                             index = idx,
                             totalClips = state.clips.size,
                             clip = clip,
                             assignedCaption = assignedText,
                             isActive = clip.id == activeClipId,
+                            isDragging = isDragging,
+                            dragTranslationY = if (isDragging) dragOffsetY else 0f,
                             globalTrimEnabled = state.globalTrimEnabled,
                             globalTrimMs = state.globalTrimMs,
                             onJump = { viewModel.jumpToClipIndex(idx) },
+                            onOpenMoveDialog = { moveDialogFromIdx = idx },
                             onMoveUp = { viewModel.moveClip(idx, -1) },
                             onMoveDown = { viewModel.moveClip(idx, 1) },
                             onDup1 = { viewModel.duplicateClip(idx, 1) },
                             onDup5 = { viewModel.duplicateClip(idx, 5) },
                             onRemove = { viewModel.removeClip(clip.id) },
                             onTrimStartChange = { newMs -> viewModel.updateClipTrimStart(clip.id, newMs) },
-                            onTrimDurationChange = { newDur -> viewModel.updateClipTrimDuration(clip.id, newDur) }
+                            onCustomDurationChange = { newDur -> viewModel.updateClipCustomDuration(clip.id, newDur) },
+                            onResetCustomDuration = { viewModel.clearClipCustomDuration(clip.id) },
+                            onDragStart = {
+                                draggedClipId = clip.id
+                                dragOffsetY = 0f
+                            },
+                            onDragDeltaY = { deltaY ->
+                                dragOffsetY += deltaY
+                                val currentIdx = latestClips.indexOfFirst { it.id == clip.id }
+                                if (currentIdx >= 0) {
+                                    val visibleItems = lazyListState.layoutInfo.visibleItemsInfo
+                                    val draggedInfo = visibleItems.firstOrNull { it.key == clip.id }
+                                    val itemH = (draggedInfo?.size ?: 180).toFloat()
+                                    val threshold = itemH * 0.55f
+
+                                    if (dragOffsetY > threshold && currentIdx < latestClips.lastIndex) {
+                                        viewModel.reorderClip(currentIdx, currentIdx + 1)
+                                        dragOffsetY -= itemH
+                                    } else if (dragOffsetY < -threshold && currentIdx > 0) {
+                                        viewModel.reorderClip(currentIdx, currentIdx - 1)
+                                        dragOffsetY += itemH
+                                    }
+                                }
+                            },
+                            onDragEnd = {
+                                draggedClipId = null
+                                dragOffsetY = 0f
+                            }
                         )
                     }
                 }
             }
         }
     }
+
+    // Quick "Move Clip to Position" dialog for fast long-distance jumps in big playlists
+    val moveIdx = moveDialogFromIdx
+    if (moveIdx != null && moveIdx in state.clips.indices) {
+        MoveClipPositionDialog(
+            clipName = state.clips[moveIdx].displayName,
+            currentIndex = moveIdx,
+            totalClips = state.clips.size,
+            onDismiss = { moveDialogFromIdx = null },
+            onMoveTo = { targetIdx ->
+                viewModel.reorderClip(moveIdx, targetIdx)
+                moveDialogFromIdx = null
+            }
+        )
+    }
+}
+
+@Composable
+private fun MoveClipPositionDialog(
+    clipName: String,
+    currentIndex: Int,
+    totalClips: Int,
+    onDismiss: () -> Unit,
+    onMoveTo: (Int) -> Unit
+) {
+    var selectedPos by remember(currentIndex) { mutableIntStateOf(currentIndex + 1) }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = PanelDark,
+        title = { Text("Reorder Clip", color = TextPrimary, fontWeight = FontWeight.Bold, fontSize = 16.sp) },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Text(
+                    text = clipName,
+                    color = TextMuted,
+                    fontSize = 12.sp,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text("Move to position:", color = TextPrimary, fontSize = 13.sp)
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        SmallStepButton("-") { selectedPos = max(1, selectedPos - 1) }
+                        Text("#$selectedPos", color = PinkAccent, fontSize = 15.sp, fontWeight = FontWeight.Bold)
+                        SmallStepButton("+") { selectedPos = min(totalClips, selectedPos + 1) }
+                    }
+                }
+                if (totalClips > 1) {
+                    Slider(
+                        value = selectedPos.toFloat(),
+                        onValueChange = { selectedPos = it.toInt().coerceIn(1, totalClips) },
+                        valueRange = 1f..totalClips.toFloat(),
+                        colors = SliderDefaults.colors(thumbColor = PinkAccent, activeTrackColor = PinkAccent)
+                    )
+                }
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    CompactSecondaryButton("Move to Top (#1)") { onMoveTo(0) }
+                    CompactSecondaryButton("Move to Bottom (#$totalClips)") { onMoveTo(totalClips - 1) }
+                }
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) { Text("Cancel", color = TextMuted) }
+        },
+        confirmButton = {
+            Button(
+                onClick = { onMoveTo((selectedPos - 1).coerceIn(0, totalClips - 1)) },
+                colors = ButtonDefaults.buttonColors(containerColor = PinkAccent, contentColor = Color(0xFF130B12))
+            ) {
+                Text("Move", fontWeight = FontWeight.Bold)
+            }
+        }
+    )
 }
 
 private fun buildAssignedCaptionPreview(
@@ -321,23 +453,46 @@ private fun ClipCardItem(
     clip: VideoClip,
     assignedCaption: String,
     isActive: Boolean,
+    isDragging: Boolean,
+    dragTranslationY: Float,
     globalTrimEnabled: Boolean,
     globalTrimMs: Long,
     onJump: () -> Unit,
+    onOpenMoveDialog: () -> Unit,
     onMoveUp: () -> Unit,
     onMoveDown: () -> Unit,
     onDup1: () -> Unit,
     onDup5: () -> Unit,
     onRemove: () -> Unit,
     onTrimStartChange: (Long) -> Unit,
-    onTrimDurationChange: (Long) -> Unit
+    onCustomDurationChange: (Long) -> Unit,
+    onResetCustomDuration: () -> Unit,
+    onDragStart: () -> Unit,
+    onDragDeltaY: (Float) -> Unit,
+    onDragEnd: () -> Unit
 ) {
     val trim = effectiveTrim(clip, globalTrimEnabled, globalTrimMs)
+    val hasCustomFraming = abs(clip.zoom - 1f) > 0.02f || abs(clip.panX) > 0.01f || abs(clip.panY) > 0.01f
 
     Surface(
-        color = PanelAlt,
+        modifier = Modifier
+            .zIndex(if (isDragging) 10f else 0f)
+            .graphicsLayer {
+                translationY = dragTranslationY
+                shadowElevation = if (isDragging) 14f else 0f
+                scaleX = if (isDragging) 1.02f else 1f
+                scaleY = if (isDragging) 1.02f else 1f
+            },
+        color = if (isDragging) Color(0xFF282838) else PanelAlt,
         shape = RoundedCornerShape(10.dp),
-        border = BorderStroke(1.dp, if (isActive) PinkAccent else BorderDark)
+        border = BorderStroke(
+            width = if (isDragging) 1.5.dp else 1.dp,
+            color = when {
+                isDragging -> PinkAccent
+                isActive -> PinkAccent
+                else -> BorderDark
+            }
+        )
     ) {
         Column(
             modifier = Modifier
@@ -347,13 +502,40 @@ private fun ClipCardItem(
         ) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(9.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
+                // Drag-to-Reorder Handle
+                Box(
+                    modifier = Modifier
+                        .size(width = 22.dp, height = 50.dp)
+                        .clip(RoundedCornerShape(5.dp))
+                        .background(if (isDragging) PinkAccent.copy(alpha = 0.2f) else BgDark)
+                        .pointerInput(clip.id) {
+                            detectDragGestures(
+                                onDragStart = { onDragStart() },
+                                onDragEnd = { onDragEnd() },
+                                onDragCancel = { onDragEnd() },
+                                onDrag = { change, dragAmount ->
+                                    change.consume()
+                                    onDragDeltaY(dragAmount.y)
+                                }
+                            )
+                        },
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.DragHandle,
+                        contentDescription = "Drag to reorder",
+                        tint = if (isDragging) PinkAccent else TextMuted,
+                        modifier = Modifier.size(16.dp)
+                    )
+                }
+
                 // Thumbnail
                 Box(
                     modifier = Modifier
-                        .size(width = 42.dp, height = 54.dp)
+                        .size(width = 40.dp, height = 52.dp)
                         .clip(RoundedCornerShape(6.dp))
                         .background(BgDark)
                         .border(1.dp, BorderDark, RoundedCornerShape(6.dp))
@@ -373,14 +555,36 @@ private fun ClipCardItem(
                 }
 
                 Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                    Text(
-                        text = "${index + 1}. ${clip.displayName}",
-                        color = TextPrimary,
-                        fontSize = 12.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(5.dp)
+                    ) {
+                        // Tappable position pill opens quick Move-to-# dialog
+                        Box(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(4.dp))
+                                .background(BgDark)
+                                .border(1.dp, BorderDark, RoundedCornerShape(4.dp))
+                                .clickable { onOpenMoveDialog() }
+                                .padding(horizontal = 5.dp, vertical = 1.dp)
+                        ) {
+                            Text(
+                                text = "#${index + 1}",
+                                color = PinkAccent,
+                                fontSize = 10.sp,
+                                fontWeight = FontWeight.Bold
+                            )
+                        }
+                        Text(
+                            text = clip.displayName,
+                            color = TextPrimary,
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f)
+                        )
+                    }
 
                     Row(
                         horizontalArrangement = Arrangement.spacedBy(4.dp),
@@ -399,6 +603,21 @@ private fun ClipCardItem(
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis
                             )
+                        }
+                        if (hasCustomFraming) {
+                            Box(
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(4.dp))
+                                    .background(Color(0xFF9B6BFF).copy(alpha = 0.22f))
+                                    .padding(horizontal = 5.dp, vertical = 2.dp)
+                            ) {
+                                Text(
+                                    text = "${"%.1f".format(clip.zoom)}×",
+                                    color = Color(0xFFD6C2FF),
+                                    fontSize = 9.sp,
+                                    fontWeight = FontWeight.Bold
+                                )
+                            }
                         }
                     }
 
@@ -438,21 +657,45 @@ private fun ClipCardItem(
                 onTrimStartChange = onTrimStartChange
             )
 
-            // Individual clip length adjustment when Auto-Trim All is OFF
-            if (!globalTrimEnabled) {
+            // Always-visible Individual Clip Length control (overrides Auto-Trim per clip!)
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
                 Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(5.dp)
                 ) {
-                    Text("Clip length", color = TextMuted, fontSize = 11.sp)
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(5.dp)
-                    ) {
-                        SmallStepButton("-") { onTrimDurationChange(trim.trimDurationMs - 100L) }
-                        Text("${"%.1f".format(trim.trimDurationMs / 1000f)}s", color = TextPrimary, fontSize = 11.sp)
-                        SmallStepButton("+") { onTrimDurationChange(trim.trimDurationMs + 100L) }
+                    Text("Length", color = TextMuted, fontSize = 11.sp)
+                    if (trim.isCustomLength) {
+                        Box(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(4.dp))
+                                .background(PinkAccent.copy(alpha = 0.18f))
+                                .padding(horizontal = 5.dp, vertical = 1.dp)
+                        ) {
+                            Text("Custom", color = PinkAccent, fontSize = 9.sp, fontWeight = FontWeight.Bold)
+                        }
+                    }
+                }
+
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    SmallStepButton("-0.5") { onCustomDurationChange(trim.trimDurationMs - 500L) }
+                    SmallStepButton("-") { onCustomDurationChange(trim.trimDurationMs - 100L) }
+                    Text(
+                        text = "${"%.1f".format(trim.trimDurationMs / 1000f)}s",
+                        color = if (trim.isCustomLength) PinkAccent else TextPrimary,
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.Bold
+                    )
+                    SmallStepButton("+") { onCustomDurationChange(trim.trimDurationMs + 100L) }
+                    SmallStepButton("+0.5") { onCustomDurationChange(trim.trimDurationMs + 500L) }
+                    if (trim.isCustomLength && globalTrimEnabled) {
+                        MiniIconAction(Icons.Default.Refresh, tint = TextMuted, onClick = onResetCustomDuration)
                     }
                 }
             }
@@ -522,7 +765,6 @@ private fun TrimWindowBar(
                 cornerRadius = corner,
                 style = Stroke(width = 2.dp.toPx())
             )
-            // Center grip ticks
             val midX = selLeft + selW / 2f
             val tickTop = size.height * 0.3f
             val tickBottom = size.height * 0.7f
@@ -578,15 +820,15 @@ private fun SmallStepButton(
 ) {
     Box(
         modifier = Modifier
-            .height(24.dp)
-            .clip(RoundedCornerShape(6.dp))
+            .height(22.dp)
+            .clip(RoundedCornerShape(5.dp))
             .background(BgDark)
-            .border(1.dp, BorderDark, RoundedCornerShape(6.dp))
+            .border(1.dp, BorderDark, RoundedCornerShape(5.dp))
             .clickable { onClick() }
-            .padding(horizontal = 7.dp),
+            .padding(horizontal = 6.dp),
         contentAlignment = Alignment.Center
     ) {
-        Text(text = label, color = tint, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+        Text(text = label, color = tint, fontSize = 10.sp, fontWeight = FontWeight.Bold)
     }
 }
 

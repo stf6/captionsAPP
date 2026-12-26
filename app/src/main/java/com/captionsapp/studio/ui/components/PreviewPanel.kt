@@ -8,6 +8,7 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectTransformGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -37,18 +38,24 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.nativeCanvas
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
@@ -67,6 +74,8 @@ import com.captionsapp.studio.engine.OverlayCanvasRenderer
 import com.captionsapp.studio.model.EditorUiState
 import com.captionsapp.studio.model.TimelineEntry
 import com.captionsapp.studio.model.TimelinePlan
+import com.captionsapp.studio.model.VideoClip
+import com.captionsapp.studio.model.computeCoverBaseScales
 import com.captionsapp.studio.model.findEntryAt
 import com.captionsapp.studio.ui.theme.BgDark
 import com.captionsapp.studio.ui.theme.BorderDark
@@ -76,13 +85,15 @@ import com.captionsapp.studio.ui.theme.PinkAccent
 import com.captionsapp.studio.ui.theme.TextMuted
 import com.captionsapp.studio.ui.theme.TextPrimary
 import kotlinx.coroutines.delay
+import kotlin.math.abs
 import kotlin.math.max
 import kotlin.math.roundToLong
 
-// Dual-ExoPlayer Ping-Pong Preview Engine:
-// While Player A plays Clip N, Player B pre-decodes Clip N+1 from its preceding keyframe up to
-// exact clipStartMs on a second TextureView surface. On the cut boundary, visibility & play()
-// flip synchronously in 0ms — eliminating the single-decoder ClippingMediaSource pause!
+// Dual-ExoPlayer Pre-Roll Ping-Pong Preview Engine + Interactive Pinch-to-Zoom & Drag-to-Pan:
+// - Pre-rolls the hidden standby MediaCodec ~85ms before each cut so hardware video frames are
+//   already streaming when visibility flips (eliminates the split-second opening-frame pause).
+// - Uses RESIZE_MODE_FILL + graphicsLayer scaling so panning/zooming reveals the full uncropped
+//   source video identically to VideoExporter's ClipFramingEffect.
 @OptIn(UnstableApi::class)
 @Composable
 fun PreviewPanel(
@@ -92,6 +103,9 @@ fun PreviewPanel(
     seekRequestMs: Long?,
     onSeekRequestConsumed: () -> Unit,
     onActiveClipChanged: (String?) -> Unit,
+    onUpdateFraming: (clipId: String, zoom: Float, panX: Float, panY: Float) -> Unit,
+    onFitFraming: (clipId: String) -> Unit,
+    onResetFraming: (clipId: String) -> Unit,
     onSelectExportQuality: (Int) -> Unit,
     onKeepAudioChanged: (Boolean) -> Unit,
     modifier: Modifier = Modifier
@@ -103,6 +117,11 @@ fun PreviewPanel(
     var activeSlot by remember { mutableIntStateOf(0) }
     var activeEntryIdx by remember { mutableIntStateOf(-1) }
     var standbyEntryIdx by remember { mutableIntStateOf(-1) }
+    var standbyPreRolled by remember { mutableStateOf(false) }
+    var pendingCueAfterCutMs by remember { mutableLongStateOf(0L) }
+
+    var frameWidthPx by remember { mutableFloatStateOf(1f) }
+    var frameHeightPx by remember { mutableFloatStateOf(1f) }
 
     val trackSelectors = remember(context) {
         arrayOf(DefaultTrackSelector(context), DefaultTrackSelector(context))
@@ -138,7 +157,8 @@ fun PreviewPanel(
         }
     }
 
-    // Completely disable audio track decoding when muted so audio clock sync never stalls video cuts
+    val keepClipAudioLatest by rememberUpdatedState(state.exportConfig.keepClipAudio)
+
     LaunchedEffect(state.exportConfig.keepClipAudio) {
         val disableAudio = !state.exportConfig.keepClipAudio
         trackSelectors.forEach { selector ->
@@ -147,9 +167,8 @@ fun PreviewPanel(
                     .setTrackTypeDisabled(C.TRACK_TYPE_AUDIO, disableAudio)
             )
         }
-        players.forEach { p ->
-            p.volume = if (disableAudio) 0f else 1f
-        }
+        players[activeSlot].volume = if (disableAudio) 0f else 1f
+        players[1 - activeSlot].volume = 0f
     }
 
     fun buildClippedMediaItem(entry: TimelineEntry): MediaItem {
@@ -164,15 +183,17 @@ fun PreviewPanel(
             .build()
     }
 
-    fun cueSlot(slotIdx: Int, entry: TimelineEntry, startOffsetMs: Long, autoPlay: Boolean) {
+    fun cueSlot(slotIdx: Int, entry: TimelineEntry, startOffsetMs: Long, autoPlay: Boolean, muted: Boolean) {
         val p = players[slotIdx]
         p.playWhenReady = false
+        p.volume = if (muted) 0f else 1f
         p.setMediaItem(buildClippedMediaItem(entry), startOffsetMs.coerceIn(0L, max(0L, entry.durationMs - 1L)))
         p.prepare()
         p.playWhenReady = autoPlay
     }
 
     fun cueStandbyFor(currentIdx: Int, currentPlan: TimelinePlan) {
+        standbyPreRolled = false
         if (currentPlan.entries.isEmpty()) {
             standbyEntryIdx = -1
             return
@@ -181,7 +202,7 @@ fun PreviewPanel(
         val nextIdx = (currentIdx + 1) % currentPlan.entries.size
         val nextEntry = currentPlan.entries[nextIdx]
         standbyEntryIdx = nextIdx
-        cueSlot(standbySlot, nextEntry, 0L, autoPlay = false)
+        cueSlot(standbySlot, nextEntry, 0L, autoPlay = false, muted = true)
     }
 
     fun jumpToGlobalTime(targetMs: Long, keepPlaying: Boolean) {
@@ -191,18 +212,25 @@ fun PreviewPanel(
 
         players[0].pause()
         players[1].pause()
+        pendingCueAfterCutMs = 0L
 
         activeEntryIdx = entry.entryIndex
         currentTimeMs = pos.globalTimeMs
-        cueSlot(activeSlot, entry, pos.localTimeMs, autoPlay = keepPlaying)
+        cueSlot(
+            slotIdx = activeSlot,
+            entry = entry,
+            startOffsetMs = pos.localTimeMs,
+            autoPlay = keepPlaying,
+            muted = !keepClipAudioLatest
+        )
         cueStandbyFor(entry.entryIndex, plan)
     }
 
+    // Only rebuild ExoPlayer playlist when URI / trimStart / duration / order change — NOT when panning/zooming!
     val playlistSignature = remember(plan.entries) {
         plan.entries.joinToString(";") { "${it.clip.uri}|${it.clipStartMs}|${it.durationMs}" }
     }
 
-    // Re-cue both slots cleanly when clips/trims/order change
     LaunchedEffect(playlistSignature) {
         if (plan.entries.isEmpty()) {
             isPlaying = false
@@ -212,6 +240,7 @@ fun PreviewPanel(
             players[1].clearMediaItems()
             activeEntryIdx = -1
             standbyEntryIdx = -1
+            standbyPreRolled = false
             currentTimeMs = 0L
             onActiveClipChanged(null)
             return@LaunchedEffect
@@ -221,7 +250,6 @@ fun PreviewPanel(
         jumpToGlobalTime(preserved, keepPlaying = isPlaying)
     }
 
-    // External seek requests (clip card click, trim window drag, word chip click)
     LaunchedEffect(seekRequestMs, plan) {
         val req = seekRequestMs ?: return@LaunchedEffect
         onSeekRequestConsumed()
@@ -230,7 +258,7 @@ fun PreviewPanel(
         jumpToGlobalTime(req, keepPlaying = false)
     }
 
-    // 60fps playhead & instant 0ms ping-pong clip handoff loop
+    // 60fps playhead & pre-rolled 0ms ping-pong handoff loop
     LaunchedEffect(isPlaying, plan, isScrubbing) {
         if (!isPlaying || isScrubbing || plan.entries.isEmpty()) return@LaunchedEffect
 
@@ -241,6 +269,7 @@ fun PreviewPanel(
             if (activeP.playbackState == Player.STATE_ENDED) {
                 activeP.seekTo(0L)
             }
+            activeP.volume = if (keepClipAudioLatest) 1f else 0f
             activeP.playWhenReady = true
             activeP.play()
         }
@@ -253,29 +282,57 @@ fun PreviewPanel(
                 continue
             }
 
+            // Stagger standby prepare slightly after a cut so the newly active clip gets full GPU bandwidth
+            if (pendingCueAfterCutMs > 0L && System.currentTimeMillis() >= pendingCueAfterCutMs) {
+                pendingCueAfterCutMs = 0L
+                cueStandbyFor(curEntry.entryIndex, plan)
+            }
+
             val activeP = players[activeSlot]
+            val standbySlot = 1 - activeSlot
+            val standbyP = players[standbySlot]
             val localPos = activeP.currentPosition.coerceAtLeast(0L)
+            val remainingMs = curEntry.durationMs - localPos
+
+            // Pre-roll hidden standby decoder ~85ms early so its MediaCodec is ALREADY streaming frames at the cut!
+            val nextIdx = (curEntry.entryIndex + 1) % plan.entries.size
+            if (!standbyPreRolled &&
+                standbyEntryIdx == nextIdx &&
+                remainingMs in 18L..90L &&
+                standbyP.playbackState == Player.STATE_READY
+            ) {
+                standbyPreRolled = true
+                standbyP.volume = 0f
+                standbyP.playWhenReady = true
+                standbyP.play()
+            }
+
             val reachedEnd =
                 activeP.playbackState == Player.STATE_ENDED ||
-                    (activeP.playbackState == Player.STATE_READY && localPos >= max(16L, curEntry.durationMs - 18L))
+                    (activeP.playbackState == Player.STATE_READY && localPos >= max(16L, curEntry.durationMs - 16L))
 
             if (reachedEnd) {
-                val nextIdx = (curEntry.entryIndex + 1) % plan.entries.size
                 val nextEntry = plan.entries[nextIdx]
-                val standbySlot = 1 - activeSlot
-                val standbyP = players[standbySlot]
-
                 if (standbyEntryIdx == nextIdx) {
-                    // Instant 0ms handoff to the already-decoded standby surface!
-                    standbyP.playWhenReady = true
-                    standbyP.play()
+                    standbyP.volume = if (keepClipAudioLatest) 1f else 0f
+                    if (!standbyPreRolled) {
+                        standbyP.playWhenReady = true
+                        standbyP.play()
+                    }
                     activeSlot = standbySlot
                     activeEntryIdx = nextIdx
+                    standbyPreRolled = false
                     currentTimeMs = nextEntry.startTimeMs
 
-                    // Pause outgoing player and immediately pre-warm the clip after next
+                    activeP.volume = 0f
                     activeP.pause()
-                    cueStandbyFor(nextIdx, plan)
+                    // Queue next standby prepare 60ms later (or immediately for ultra-short clips)
+                    if (nextEntry.durationMs > 450L) {
+                        standbyEntryIdx = -1
+                        pendingCueAfterCutMs = System.currentTimeMillis() + 60L
+                    } else {
+                        cueStandbyFor(nextIdx, plan)
+                    }
                 } else {
                     jumpToGlobalTime(nextEntry.startTimeMs, keepPlaying = true)
                 }
@@ -289,8 +346,11 @@ fun PreviewPanel(
     }
 
     val activePosition = remember(plan, currentTimeMs) { findEntryAt(plan, currentTimeMs) }
-    LaunchedEffect(activePosition?.entry?.clip?.id) {
-        onActiveClipChanged(activePosition?.entry?.clip?.id)
+    val activeClip: VideoClip? = activePosition?.entry?.clip
+    val standbyClip: VideoClip? = plan.entries.getOrNull(standbyEntryIdx)?.clip
+
+    LaunchedEffect(activeClip?.id) {
+        onActiveClipChanged(activeClip?.id)
     }
 
     val fontOption = remember(state.availableFonts, state.style.fontId) {
@@ -299,6 +359,15 @@ fun PreviewPanel(
     val previewFallbackWords = remember(plan.segments) {
         plan.segments.firstOrNull()?.words ?: emptyList()
     }
+
+    // Slot-specific clips so BOTH visible & pre-rolled standby slots render with their exact zoom/pan framing
+    val slot0Clip = if (activeSlot == 0) activeClip else standbyClip
+    val slot1Clip = if (activeSlot == 1) activeClip else standbyClip
+
+    val latestActiveClip by rememberUpdatedState(activeClip)
+    val latestFrameW by rememberUpdatedState(frameWidthPx)
+    val latestFrameH by rememberUpdatedState(frameHeightPx)
+    val latestOnUpdateFraming by rememberUpdatedState(onUpdateFraming)
 
     Surface(
         modifier = modifier,
@@ -310,7 +379,7 @@ fun PreviewPanel(
             modifier = Modifier
                 .fillMaxSize()
                 .padding(14.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp)
+            verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
             // Header
             Row(
@@ -331,7 +400,7 @@ fun PreviewPanel(
                 }
             }
 
-            // Stage
+            // Stage (Pinch to zoom, drag to pan the active video clip inside the frame!)
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -356,9 +425,34 @@ fun PreviewPanel(
                 Box(
                     modifier = frameModifier
                         .clip(RoundedCornerShape(8.dp))
+                        .clipToBounds()
                         .background(Color.Black)
+                        .onSizeChanged {
+                            frameWidthPx = max(1, it.width).toFloat()
+                            frameHeightPx = max(1, it.height).toFloat()
+                        }
+                        .pointerInput(Unit) {
+                            detectTransformGestures { _, pan, zoomChange, _ ->
+                                val clip = latestActiveClip ?: return@detectTransformGestures
+                                val nextZoom = (clip.zoom * zoomChange).coerceIn(0.25f, 4.0f)
+                                val nextPanX = (clip.panX + pan.x / max(1f, latestFrameW)).coerceIn(-1.5f, 1.5f)
+                                val nextPanY = (clip.panY + pan.y / max(1f, latestFrameH)).coerceIn(-1.5f, 1.5f)
+                                latestOnUpdateFraming(clip.id, nextZoom, nextPanX, nextPanY)
+                            }
+                        }
                 ) {
                     if (plan.entries.isNotEmpty()) {
+                        val (s0BaseX, s0BaseY) = computeCoverBaseScales(
+                            slot0Clip?.width ?: 1,
+                            slot0Clip?.height ?: 1,
+                            ratio
+                        )
+                        val (s1BaseX, s1BaseY) = computeCoverBaseScales(
+                            slot1Clip?.width ?: 1,
+                            slot1Clip?.height ?: 1,
+                            ratio
+                        )
+
                         // Slot 0 TextureView Player
                         AndroidView(
                             factory = { ctx ->
@@ -373,9 +467,16 @@ fun PreviewPanel(
                                 .fillMaxSize()
                                 .zIndex(if (activeSlot == 0) 2f else 1f)
                                 .alpha(if (activeSlot == 0) 1f else 0f)
+                                .graphicsLayer {
+                                    val z = slot0Clip?.zoom ?: 1f
+                                    scaleX = s0BaseX * z
+                                    scaleY = s0BaseY * z
+                                    translationX = (slot0Clip?.panX ?: 0f) * frameWidthPx
+                                    translationY = (slot0Clip?.panY ?: 0f) * frameHeightPx
+                                }
                         )
 
-                        // Slot 1 TextureView Player (Pre-warmed Standby)
+                        // Slot 1 TextureView Player (Pre-rolled Standby)
                         AndroidView(
                             factory = { ctx ->
                                 (LayoutInflater.from(ctx).inflate(R.layout.view_texture_player, null) as PlayerView).apply {
@@ -389,6 +490,13 @@ fun PreviewPanel(
                                 .fillMaxSize()
                                 .zIndex(if (activeSlot == 1) 2f else 1f)
                                 .alpha(if (activeSlot == 1) 1f else 0f)
+                                .graphicsLayer {
+                                    val z = slot1Clip?.zoom ?: 1f
+                                    scaleX = s1BaseX * z
+                                    scaleY = s1BaseY * z
+                                    translationX = (slot1Clip?.panX ?: 0f) * frameWidthPx
+                                    translationY = (slot1Clip?.panY ?: 0f) * frameHeightPx
+                                }
                         )
                     } else {
                         Box(
@@ -423,6 +531,41 @@ fun PreviewPanel(
                             transitionDurationMs = state.transitionDurationMs,
                             globalTimeMs = currentTimeMs
                         )
+                    }
+                }
+            }
+
+            // Interactive Framing Bar (Pinch/drag directly on preview, or tap buttons for quick zoom/fit/reset)
+            if (activeClip != null) {
+                val isModified =
+                    abs(activeClip.zoom - 1f) > 0.02f || abs(activeClip.panX) > 0.01f || abs(activeClip.panY) > 0.01f
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .border(1.dp, BorderDark, RoundedCornerShape(9.dp))
+                        .background(PanelAlt, RoundedCornerShape(9.dp))
+                        .padding(horizontal = 10.dp, vertical = 5.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = "Pinch & drag frame • ${"%.2f".format(activeClip.zoom)}×",
+                        color = if (isModified) PinkAccent else TextMuted,
+                        fontSize = 11.sp,
+                        fontWeight = if (isModified) FontWeight.SemiBold else FontWeight.Normal
+                    )
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(5.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        FramingChip("-") {
+                            onUpdateFraming(activeClip.id, (activeClip.zoom - 0.15f).coerceIn(0.25f, 4f), activeClip.panX, activeClip.panY)
+                        }
+                        FramingChip("+") {
+                            onUpdateFraming(activeClip.id, (activeClip.zoom + 0.15f).coerceIn(0.25f, 4f), activeClip.panX, activeClip.panY)
+                        }
+                        FramingChip("Fit") { onFitFraming(activeClip.id) }
+                        FramingChip("Reset", highlight = isModified) { onResetFraming(activeClip.id) }
                     }
                 }
             }
@@ -537,5 +680,28 @@ fun PreviewPanel(
                 }
             }
         }
+    }
+}
+
+@Composable
+private fun FramingChip(
+    label: String,
+    highlight: Boolean = false,
+    onClick: () -> Unit
+) {
+    Box(
+        modifier = Modifier
+            .clip(RoundedCornerShape(5.dp))
+            .background(if (highlight) PinkAccent.copy(alpha = 0.18f) else BgDark)
+            .border(1.dp, if (highlight) PinkAccent else BorderDark, RoundedCornerShape(5.dp))
+            .clickable { onClick() }
+            .padding(horizontal = 7.dp, vertical = 3.dp)
+    ) {
+        Text(
+            text = label,
+            color = if (highlight) PinkAccent else TextPrimary,
+            fontSize = 10.sp,
+            fontWeight = FontWeight.Bold
+        )
     }
 }

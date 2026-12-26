@@ -100,14 +100,12 @@ fun EditorScreen(viewModel: EditorViewModel = viewModel()) {
         buildTimeline(state)
     }
 
-    // Native DocumentsUI multi-video picker (direct MediaStore/SAF read, zero Photo Picker bugs)
     val videoPickerLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenMultipleDocuments()
     ) { uris ->
         if (uris.isNotEmpty()) viewModel.importVideos(uris)
     }
 
-    // Custom .ttf / .otf font picker
     val fontPickerLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenDocument()
     ) { uri ->
@@ -146,7 +144,6 @@ fun EditorScreen(viewModel: EditorViewModel = viewModel()) {
             val isWideTablet = maxWidth >= 820.dp
 
             if (isWideTablet) {
-                // Full 3-pane tablet studio workspace
                 Row(
                     modifier = Modifier.fillMaxSize(),
                     horizontalArrangement = Arrangement.spacedBy(10.dp)
@@ -158,7 +155,7 @@ fun EditorScreen(viewModel: EditorViewModel = viewModel()) {
                         viewModel = viewModel,
                         onPickVideos = { videoPickerLauncher.launch(arrayOf("video/*")) },
                         modifier = Modifier
-                            .width(310.dp)
+                            .width(324.dp)
                             .fillMaxHeight()
                     )
 
@@ -169,6 +166,9 @@ fun EditorScreen(viewModel: EditorViewModel = viewModel()) {
                         seekRequestMs = seekRequestMs,
                         onSeekRequestConsumed = { viewModel.consumeSeekRequest() },
                         onActiveClipChanged = { activeClipId = it },
+                        onUpdateFraming = { id, z, px, py -> viewModel.updateClipFraming(id, z, px, py) },
+                        onFitFraming = { id -> viewModel.fitClipInFrame(id) },
+                        onResetFraming = { id -> viewModel.resetClipFraming(id) },
                         onSelectExportQuality = { viewModel.setExportQuality(it) },
                         onKeepAudioChanged = { viewModel.setKeepClipAudio(it) },
                         modifier = Modifier
@@ -188,7 +188,6 @@ fun EditorScreen(viewModel: EditorViewModel = viewModel()) {
                     )
                 }
             } else {
-                // Compact portrait layout (phones & split-screen)
                 var selectedTab by remember { mutableIntStateOf(0) }
                 Column(
                     modifier = Modifier.fillMaxSize(),
@@ -201,6 +200,9 @@ fun EditorScreen(viewModel: EditorViewModel = viewModel()) {
                         seekRequestMs = seekRequestMs,
                         onSeekRequestConsumed = { viewModel.consumeSeekRequest() },
                         onActiveClipChanged = { activeClipId = it },
+                        onUpdateFraming = { id, z, px, py -> viewModel.updateClipFraming(id, z, px, py) },
+                        onFitFraming = { id -> viewModel.fitClipInFrame(id) },
+                        onResetFraming = { id -> viewModel.resetClipFraming(id) },
                         onSelectExportQuality = { viewModel.setExportQuality(it) },
                         onKeepAudioChanged = { viewModel.setKeepClipAudio(it) },
                         modifier = Modifier
@@ -417,11 +419,7 @@ private fun ExportStateDialog(
                 title = { Text("Video Saved!", color = PinkAccent, fontWeight = FontWeight.Bold) },
                 text = {
                     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                        Text(
-                            text = "Saved directly to Gallery:",
-                            color = TextMuted,
-                            fontSize = 12.sp
-                        )
+                        Text("Saved directly to Gallery:", color = TextMuted, fontSize = 12.sp)
                         Text(
                             text = exportState.savedDisplayPath,
                             color = TextPrimary,
