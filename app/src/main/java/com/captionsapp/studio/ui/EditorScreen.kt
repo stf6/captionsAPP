@@ -91,6 +91,7 @@ fun EditorScreen(viewModel: EditorViewModel = viewModel()) {
         state.globalTrimEnabled,
         state.globalTrimMs,
         state.loopClipsToCaptions,
+        state.exportConfig.keepClipAudio,
         state.captionText,
         state.splitMode,
         state.textCase,

@@ -81,6 +81,7 @@ import com.captionsapp.studio.model.CaptionSegment
 import com.captionsapp.studio.model.EditorUiState
 import com.captionsapp.studio.model.VideoClip
 import com.captionsapp.studio.model.effectiveTrim
+import com.captionsapp.studio.model.hasMatchingNormalizedSlice
 import com.captionsapp.studio.ui.theme.BgDark
 import com.captionsapp.studio.ui.theme.BorderDark
 import com.captionsapp.studio.ui.theme.DangerRed
@@ -173,7 +174,7 @@ fun ClipsPanel(
                 )
             }
 
-            // Global Auto-Trim + Silent Auto-Smooth Card
+            // Global Auto-Trim + Dynamic Trim-Slice Auto-Smooth Card
             Surface(
                 color = PanelAlt,
                 shape = RoundedCornerShape(10.dp),
@@ -241,8 +242,8 @@ fun ClipsPanel(
                         CompactGhostButton("Reset Trims") { viewModel.resetAllClipsToGlobalTrim() }
                     }
 
-                    // Silent Background Clip Optimizer toggle + live status pill
-                    val allSmooth = state.clips.isNotEmpty() && state.clips.all { it.isNormalized }
+                    // Dynamic Trim-Slice Optimizer toggle + live status pill
+                    val allSmooth = state.clips.isNotEmpty() && state.clips.all { hasMatchingNormalizedSlice(it, state) }
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.SpaceBetween,
@@ -256,7 +257,7 @@ fun ClipsPanel(
                                 modifier = Modifier.size(20.dp)
                             )
                             Spacer(Modifier.width(6.dp))
-                            Text("Auto-smooth clips (bg)", color = TextMuted, fontSize = 11.sp)
+                            Text("Auto-smooth slices (bg)", color = TextMuted, fontSize = 11.sp)
                         }
 
                         when {
@@ -283,7 +284,7 @@ fun ClipsPanel(
                                         .padding(horizontal = 6.dp, vertical = 2.dp)
                                 ) {
                                     Text(
-                                        text = "All smooth ✓",
+                                        text = "All slices ✓",
                                         color = MintOk,
                                         fontSize = 10.sp,
                                         fontWeight = FontWeight.SemiBold
@@ -347,6 +348,7 @@ fun ClipsPanel(
                             buildAssignedCaptionPreview(segments, state.loopClipsToCaptions, state.clips.size, idx)
                         }
                         val isDragging = draggedClipId == clip.id
+                        val hasSlice = hasMatchingNormalizedSlice(clip, state)
 
                         ClipCardItem(
                             index = idx,
@@ -354,6 +356,7 @@ fun ClipsPanel(
                             clip = clip,
                             assignedCaption = assignedText,
                             isActive = clip.id == activeClipId,
+                            hasMatchingSlice = hasSlice,
                             isDragging = isDragging,
                             dragTranslationY = if (isDragging) dragOffsetY else 0f,
                             globalTrimEnabled = state.globalTrimEnabled,
@@ -420,6 +423,7 @@ fun ClipsPanel(
     if (inspectedClip != null) {
         ClipInspectFixDialog(
             clip = inspectedClip,
+            hasMatchingSlice = hasMatchingNormalizedSlice(inspectedClip, state),
             isNormalizing = state.normalizingClipId == inspectedClip.id,
             normalizeProgress = state.normalizingProgress,
             onNudgeStart = {
@@ -436,6 +440,7 @@ fun ClipsPanel(
 @Composable
 private fun ClipInspectFixDialog(
     clip: VideoClip,
+    hasMatchingSlice: Boolean,
     isNormalizing: Boolean,
     normalizeProgress: Float,
     onNudgeStart: () -> Unit,
@@ -447,7 +452,7 @@ private fun ClipInspectFixDialog(
         containerColor = PanelDark,
         title = {
             Text(
-                text = "Clip Info & Fix Jitter",
+                text = "Clip Info & Trim Slice",
                 color = TextPrimary,
                 fontWeight = FontWeight.Bold,
                 fontSize = 16.sp
@@ -474,6 +479,14 @@ private fun ClipInspectFixDialog(
                     fontSize = 12.sp
                 )
 
+                if (clip.autoSkipNote != null) {
+                    Text(
+                        text = clip.autoSkipNote,
+                        color = MintOk,
+                        fontSize = 11.sp
+                    )
+                }
+
                 if (clip.diagnosticNote != null) {
                     Box(
                         modifier = Modifier
@@ -489,16 +502,16 @@ private fun ClipInspectFixDialog(
                             fontSize = 11.sp
                         )
                     }
-                } else if (clip.isNormalized) {
+                } else if (hasMatchingSlice) {
                     Text(
-                        text = "This clip is smoothed to clean constant-30fps H.264.",
+                        text = "Active trim slice is smoothed to clean 30fps H.264 (instant I-frame at 0.00s).",
                         color = MintOk,
                         fontSize = 11.sp
                     )
                 }
 
                 Text(
-                    text = "Tap Fix Jitter below to immediately re-encode just this clip to clean 30fps H.264 with 0.5s keyframes.",
+                    text = "Tap Smooth Slice Now to immediately encode just the active trim window (~0.2s) to clean 30fps H.264.",
                     color = TextMuted,
                     fontSize = 11.sp
                 )
@@ -506,7 +519,7 @@ private fun ClipInspectFixDialog(
                 if (isNormalizing) {
                     Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                         Text(
-                            text = "Normalizing clip (${(normalizeProgress * 100).toInt()}%)…",
+                            text = "Smoothing slice (${(normalizeProgress * 100).toInt()}%)…",
                             color = PinkAccent,
                             fontSize = 12.sp,
                             fontWeight = FontWeight.SemiBold
@@ -539,7 +552,7 @@ private fun ClipInspectFixDialog(
                 enabled = !isNormalizing,
                 colors = ButtonDefaults.buttonColors(containerColor = PinkAccent, contentColor = Color(0xFF130B12))
             ) {
-                Text(if (isNormalizing) "Fixing…" else "Fix Jitter (Normalize)", fontWeight = FontWeight.Bold)
+                Text(if (isNormalizing) "Slicing…" else "Smooth Slice Now", fontWeight = FontWeight.Bold)
             }
         }
     )
@@ -640,6 +653,7 @@ private fun ClipCardItem(
     clip: VideoClip,
     assignedCaption: String,
     isActive: Boolean,
+    hasMatchingSlice: Boolean,
     isDragging: Boolean,
     dragTranslationY: Float,
     globalTrimEnabled: Boolean,
@@ -661,7 +675,7 @@ private fun ClipCardItem(
 ) {
     val trim = effectiveTrim(clip, globalTrimEnabled, globalTrimMs)
     val hasCustomFraming = abs(clip.zoom - 1f) > 0.02f || abs(clip.panX) > 0.01f || abs(clip.panY) > 0.01f
-    val hasDiag = clip.diagnosticNote != null
+    val hasDiag = clip.diagnosticNote != null && !hasMatchingSlice
 
     Surface(
         modifier = Modifier
@@ -791,7 +805,8 @@ private fun ClipCardItem(
                                 overflow = TextOverflow.Ellipsis
                             )
                         }
-                        if (clip.codecLabel.isNotBlank()) {
+                        val statusTag = if (hasMatchingSlice) "Slice ✓" else clip.codecLabel
+                        if (statusTag.isNotBlank()) {
                             Box(
                                 modifier = Modifier
                                     .clip(RoundedCornerShape(4.dp))
@@ -799,8 +814,8 @@ private fun ClipCardItem(
                                     .padding(horizontal = 5.dp, vertical = 2.dp)
                             ) {
                                 Text(
-                                    text = clip.codecLabel,
-                                    color = if (clip.isNormalized) MintOk else TextMuted,
+                                    text = statusTag,
+                                    color = if (hasMatchingSlice) MintOk else TextMuted,
                                     fontSize = 9.sp,
                                     fontWeight = FontWeight.SemiBold
                                 )

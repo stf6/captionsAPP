@@ -91,7 +91,7 @@ import kotlin.math.abs
 import kotlin.math.max
 import kotlin.math.roundToLong
 
-// Dual-ExoPlayer Pre-Roll Ping-Pong Preview + Synced Meditative Audio Player + 60fps GPU Hypno + Pinch/Drag Framing
+// Dual-ExoPlayer Pre-Roll Ping-Pong Preview + Dynamic Trim-Slice Playback + Synced Meditative Audio + GPU Hypno
 @OptIn(UnstableApi::class)
 @Composable
 fun PreviewPanel(
@@ -147,7 +147,6 @@ fun PreviewPanel(
         )
     }
 
-    // Dedicated lightweight ExoPlayer for meditative soundscapes / custom background audio
     val ambientPlayer = remember(context) {
         ExoPlayer.Builder(context).build().apply {
             repeatMode = Player.REPEAT_MODE_ALL
@@ -175,7 +174,6 @@ fun PreviewPanel(
         onPlayingChanged(isPlaying)
     }
 
-    // Load / update Ambient Audio track whenever selected soundscape or custom file changes
     LaunchedEffect(state.ambientPreviewUri, state.ambient.preset) {
         val uri = state.ambientPreviewUri
         if (state.ambient.preset == AmbientPreset.NONE || uri == null) {
@@ -191,12 +189,10 @@ fun PreviewPanel(
         }
     }
 
-    // Live volume update for Ambient Audio
     LaunchedEffect(state.ambient.volume) {
         ambientPlayer.volume = (state.ambient.volume / 100f).coerceIn(0f, 1f)
     }
 
-    // Sync Ambient Audio playback with either Preview Play OR Test Audio Audition
     LaunchedEffect(isPlaying, state.isAuditioningAudio, state.ambient.preset, state.ambientPreviewUri) {
         val shouldPlayAmbient =
             (isPlaying || state.isAuditioningAudio) &&
@@ -214,7 +210,6 @@ fun PreviewPanel(
         }
     }
 
-    // Gentle live animation loop when paused with an active Hypno Overlay so users can tweak Speed/Density live!
     LaunchedEffect(isPlaying, state.hypno.type) {
         if (!isPlaying && state.hypno.type != HypnoOverlayType.NONE) {
             var lastTick = System.currentTimeMillis()
@@ -243,11 +238,11 @@ fun PreviewPanel(
 
     fun buildClippedMediaItem(entry: TimelineEntry): MediaItem {
         return MediaItem.Builder()
-            .setUri(entry.clip.uri)
+            .setUri(entry.playbackUri)
             .setClippingConfiguration(
                 MediaItem.ClippingConfiguration.Builder()
-                    .setStartPositionMs(entry.clipStartMs)
-                    .setEndPositionMs(entry.clipStartMs + entry.durationMs)
+                    .setStartPositionMs(entry.playbackStartMs)
+                    .setEndPositionMs(entry.playbackStartMs + entry.durationMs)
                     .build()
             )
             .build()
@@ -297,7 +292,7 @@ fun PreviewPanel(
     }
 
     val playlistSignature = remember(plan.entries) {
-        plan.entries.joinToString(";") { "${it.clip.uri}|${it.clipStartMs}|${it.durationMs}" }
+        plan.entries.joinToString(";") { "${it.playbackUri}|${it.playbackStartMs}|${it.durationMs}" }
     }
 
     LaunchedEffect(playlistSignature) {
@@ -575,7 +570,6 @@ fun PreviewPanel(
                         )
                     }
 
-                    // WYSIWYG Overlay (GPU Hypno Shader + Transitions + Center Focus Point + Styled Captions)
                     Canvas(
                         modifier = Modifier
                             .fillMaxSize()
