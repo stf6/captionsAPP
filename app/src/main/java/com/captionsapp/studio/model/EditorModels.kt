@@ -99,8 +99,25 @@ data class VideoClip(
     val height: Int,
     val trimStartMs: Long = 0L,
     val trimDurationMs: Long = 1000L,
+    val customDurationMs: Long? = null, // Overrides global Auto-Trim for this clip when non-null
+    val zoom: Float = 1f,               // 0.25f..4.0f (1.0f = exact cover-fill)
+    val panX: Float = 0f,               // Normalized horizontal pan (-1.5f..1.5f of canvas width)
+    val panY: Float = 0f,               // Normalized vertical pan (-1.5f..1.5f of canvas height)
     val thumbnail: Bitmap? = null
 )
+
+// Computes exact cover-fit scale factors (baseScaleX, baseScaleY) when an uncropped video is
+// stretched onto an output canvas of aspect ratio targetAspectRatio.
+// Shared identically by Live Preview graphicsLayer and Media3 Transformer ClipFramingEffect.
+fun computeCoverBaseScales(clipWidth: Int, clipHeight: Int, targetAspectRatio: Float): Pair<Float, Float> {
+    if (clipWidth <= 0 || clipHeight <= 0 || targetAspectRatio <= 0f) return 1f to 1f
+    val clipRatio = clipWidth.toFloat() / clipHeight.toFloat()
+    return if (clipRatio > targetAspectRatio) {
+        (clipRatio / targetAspectRatio) to 1f
+    } else {
+        1f to (targetAspectRatio / clipRatio)
+    }
+}
 
 data class StyledWord(
     val index: Int,
@@ -193,8 +210,6 @@ fun applyCase(text: String, mode: TextCaseMode): String = when (mode) {
     TextCaseMode.UPPER -> text.uppercase()
 }
 
-// Parses caption text into segments and words.
-// Supports quick inline shortcuts: wrap *word* for instant accent pink, _word_ for italic.
 fun parseCaptions(
     text: String,
     splitMode: SplitMode,
@@ -263,16 +278,18 @@ fun parseCaptions(
 data class EffectiveTrim(
     val trimStartMs: Long,
     val trimDurationMs: Long,
-    val maxStartMs: Long
+    val maxStartMs: Long,
+    val isCustomLength: Boolean
 )
 
 fun effectiveTrim(clip: VideoClip, globalTrimEnabled: Boolean, globalTrimMs: Long): EffectiveTrim {
     val safeClipDur = max(200L, clip.durationMs)
-    val rawDur = if (globalTrimEnabled) globalTrimMs else clip.trimDurationMs
+    val isCustom = clip.customDurationMs != null
+    val rawDur = clip.customDurationMs ?: if (globalTrimEnabled) globalTrimMs else clip.trimDurationMs
     val clampedDur = min(max(200L, rawDur), safeClipDur)
     val maxStart = max(0L, safeClipDur - clampedDur)
     val clampedStart = min(max(0L, clip.trimStartMs), maxStart)
-    return EffectiveTrim(clampedStart, clampedDur, maxStart)
+    return EffectiveTrim(clampedStart, clampedDur, maxStart, isCustom)
 }
 
 data class TimelinePlan(

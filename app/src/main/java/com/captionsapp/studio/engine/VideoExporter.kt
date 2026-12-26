@@ -5,6 +5,7 @@ import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Color
+import android.graphics.Matrix
 import android.graphics.PorterDuff
 import android.os.Build
 import android.os.Environment
@@ -15,11 +16,12 @@ import androidx.annotation.OptIn
 import androidx.media3.common.Effect
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MimeTypes
+import androidx.media3.common.util.Size
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.effect.BitmapOverlay
 import androidx.media3.effect.FrameDropEffect
+import androidx.media3.effect.MatrixTransformation
 import androidx.media3.effect.OverlayEffect
-import androidx.media3.effect.Presentation
 import androidx.media3.effect.TextureOverlay
 import androidx.media3.transformer.Composition
 import androidx.media3.transformer.DefaultEncoderFactory
@@ -35,6 +37,7 @@ import com.captionsapp.studio.model.EditorUiState
 import com.captionsapp.studio.model.FocusMode
 import com.captionsapp.studio.model.TransitionType
 import com.captionsapp.studio.model.buildTimeline
+import com.captionsapp.studio.model.computeCoverBaseScales
 import com.captionsapp.studio.model.findEntryAt
 import com.google.common.collect.ImmutableList
 import kotlinx.coroutines.Dispatchers
@@ -54,6 +57,34 @@ object VideoExporter {
         val savedDisplayPath: String,
         val durationMs: Long
     )
+
+    // Single-pass OpenGL MatrixTransformation that outputs exact (outW, outH) while preserving the
+    // full uncropped source video for interactive pan & zoom — 100% identical to Live Preview.
+    private class ClipFramingEffect(
+        private val outW: Int,
+        private val outH: Int,
+        private val zoom: Float,
+        private val panX: Float,
+        private val panY: Float
+    ) : MatrixTransformation {
+        private var matrix = Matrix()
+
+        override fun configure(inputWidth: Int, inputHeight: Int): Size {
+            val (baseScaleX, baseScaleY) = computeCoverBaseScales(
+                clipWidth = inputWidth,
+                clipHeight = inputHeight,
+                targetAspectRatio = outW.toFloat() / outH.toFloat()
+            )
+            matrix = Matrix().apply {
+                postScale(baseScaleX * zoom, baseScaleY * zoom)
+                // OpenGL NDC spans [-1, +1] (width=2, height=2) with +Y pointing UP
+                postTranslate(panX * 2f, -panY * 2f)
+            }
+            return Size(outW, outH)
+        }
+
+        override fun getMatrix(presentationTimeUs: Long): Matrix = matrix
+    }
 
     suspend fun exportToGallery(
         context: Context,
@@ -131,8 +162,6 @@ object VideoExporter {
 
         val keepAudio = state.exportConfig.keepClipAudio
 
-        // Apply fresh per-item Presentation + 30fps FrameDropEffect so mixed 24/30/60fps/VFR clips
-        // normalize cleanly to steady 30fps without triggering shared GL texture bugs across cuts.
         val editedItems = plan.entries.map { entry ->
             val clipping = MediaItem.ClippingConfiguration.Builder()
                 .setStartPositionMs(entry.clipStartMs)
@@ -144,13 +173,15 @@ object VideoExporter {
                 .setClippingConfiguration(clipping)
                 .build()
 
-            val presentation = Presentation.createForWidthAndHeight(
-                outW,
-                outH,
-                Presentation.LAYOUT_SCALE_TO_FIT_WITH_CROP
-            )
             val frameNormalizer = FrameDropEffect.createDefaultFrameDropEffect(30f)
-            val perItemEffects = Effects(emptyList(), listOf<Effect>(frameNormalizer, presentation))
+            val framingEffect = ClipFramingEffect(
+                outW = outW,
+                outH = outH,
+                zoom = entry.clip.zoom,
+                panX = entry.clip.panX,
+                panY = entry.clip.panY
+            )
+            val perItemEffects = Effects(emptyList(), listOf<Effect>(frameNormalizer, framingEffect))
 
             EditedMediaItem.Builder(mediaItem)
                 .setRemoveAudio(!keepAudio)
@@ -221,6 +252,7 @@ object VideoExporter {
 
             val videoEncoderSettings = VideoEncoderSettings.Builder()
                 .setBitrate(targetBitrate)
+                .setiFrameIntervalSeconds(1f)
                 .build()
 
             val encoderFactory = DefaultEncoderFactory.Builder(context)

@@ -24,6 +24,7 @@ import com.captionsapp.studio.model.TextCaseMode
 import com.captionsapp.studio.model.TransitionType
 import com.captionsapp.studio.model.VideoClip
 import com.captionsapp.studio.model.buildTimeline
+import com.captionsapp.studio.model.computeCoverBaseScales
 import com.captionsapp.studio.model.effectiveTrim
 import com.captionsapp.studio.model.parseCaptions
 import kotlinx.coroutines.CancellationException
@@ -78,7 +79,7 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
         }
     }
 
-    // ---------- Multi-Clip Native Import (Works smoothly with 60+ clips!) ----------
+    // ---------- Multi-Clip Native Import ----------
     fun importVideos(uris: List<Uri>) {
         if (uris.isEmpty()) return
         if (_uiState.value.isImporting) return
@@ -128,8 +129,8 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
         }
     }
 
-    // Inspect the opening video frame PTS timestamps via MediaExtractor to skip dead opening gaps
-    // (common in downloaded/phone-edited MP4s where frame 0 has an edit-list hold before frame 1).
+    // Detects BOTH opening PTS gaps AND baked-in static/thumbnail skip-frame holds (common in
+    // downloaded social-media clips where frames 1..N are tiny identical poster frames).
     private fun detectSafeStartMs(uri: Uri, totalDurationMs: Long, targetTrimDurMs: Long): Long {
         val extractor = MediaExtractor()
         return try {
@@ -146,28 +147,54 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
             if (videoTrackIdx < 0) return 0L
             extractor.selectTrack(videoTrackIdx)
 
-            val ptsList = mutableListOf<Long>()
-            repeat(6) {
+            data class SampleInfo(val ptsUs: Long, val sizeBytes: Long)
+            val samples = mutableListOf<SampleInfo>()
+            repeat(24) {
                 val ts = extractor.sampleTime
                 if (ts < 0L) return@repeat
-                ptsList.add(ts)
+                val sz = extractor.sampleSize
+                samples.add(SampleInfo(ts, sz))
                 if (!extractor.advance()) return@repeat
             }
 
-            if (ptsList.isEmpty()) return 0L
-            val sortedPts = ptsList.sorted()
-            val firstMs = (sortedPts.first() / 1000L).coerceAtLeast(0L)
+            if (samples.isEmpty()) return 0L
+            val sorted = samples.sortedBy { it.ptsUs }
+            val firstMs = (sorted.first().ptsUs / 1000L).coerceAtLeast(0L)
             val maxAllowedStart = max(0L, totalDurationMs - targetTrimDurMs)
 
-            // Check if there is an opening freeze gap > 90ms between consecutive opening frames
-            var safeStart = if (firstMs in 40L..600L) firstMs else 0L
-            for (i in 0 until min(2, sortedPts.lastIndex)) {
-                val gapMs = (sortedPts[i + 1] - sortedPts[i]) / 1000L
-                val nextMs = sortedPts[i + 1] / 1000L
-                if (gapMs > 90L && nextMs <= 800L) {
+            var safeStart = if (firstMs in 40L..700L) firstMs else 0L
+
+            // 1. Check for opening timestamp gaps > 85ms
+            for (i in 0 until min(5, sorted.lastIndex)) {
+                val gapMs = (sorted[i + 1].ptsUs - sorted[i].ptsUs) / 1000L
+                val nextMs = sorted[i + 1].ptsUs / 1000L
+                if (gapMs > 85L && nextMs <= 900L) {
                     safeStart = max(safeStart, nextMs)
                 }
             }
+
+            // 2. Check for opening frozen-thumbnail skip-frame run (frame 0 is an I-frame,
+            //    followed by multiple tiny < 550B identical-frame P-slices before motion begins)
+            var skipRunEndMs = 0L
+            var skipCount = 0
+            for (i in 1 until sorted.size) {
+                val s = sorted[i]
+                val sMs = s.ptsUs / 1000L
+                if (sMs > 900L) break
+                if (s.sizeBytes in 1L..550L) {
+                    skipCount += 1
+                    skipRunEndMs = sMs
+                } else {
+                    if (skipCount >= 3 && s.sizeBytes >= 1400L) {
+                        safeStart = max(safeStart, sMs)
+                    }
+                    break
+                }
+            }
+            if (skipCount >= 3 && skipRunEndMs > safeStart) {
+                safeStart = max(safeStart, skipRunEndMs)
+            }
+
             safeStart.coerceIn(0L, maxAllowedStart)
         } catch (_: Throwable) {
             0L
@@ -215,6 +242,10 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
                 height = h,
                 trimStartMs = safeStartMs,
                 trimDurationMs = defaultDur,
+                customDurationMs = null,
+                zoom = 1f,
+                panX = 0f,
+                panY = 0f,
                 thumbnail = thumb
             )
         } finally {
@@ -245,7 +276,7 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
         }
     }
 
-    // ---------- Clip Ordering, Trimming & Smart Duplication ----------
+    // ---------- Clip Ordering, Per-Clip Length, Trimming, Framing & Smart Duplication ----------
     fun setGlobalTrimEnabled(enabled: Boolean) {
         _uiState.update { it.copy(globalTrimEnabled = enabled) }
     }
@@ -266,10 +297,11 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
                 val maxStart = max(0L, clip.durationMs - dur)
                 clip.copy(
                     trimDurationMs = dur,
+                    customDurationMs = null,
                     trimStartMs = clip.trimStartMs.coerceIn(0L, maxStart)
                 )
             }
-            st.copy(clips = updated, statusMessage = "Applied ${st.globalTrimMs / 1000f}s trim to all clips")
+            st.copy(clips = updated, statusMessage = "Reset all clips to ${"%.1f".format(st.globalTrimMs / 1000f)}s")
         }
     }
 
@@ -294,15 +326,17 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
         targetGlobalMs?.let { _seekRequestMs.value = it }
     }
 
-    fun updateClipTrimDuration(clipId: String, newDurationMs: Long) {
+    // Adjusts an individual clip's length directly — works even when global Auto-Trim All is ON!
+    fun updateClipCustomDuration(clipId: String, newDurationMs: Long) {
         _uiState.update { st ->
             val updated = st.clips.map { clip ->
                 if (clip.id != clipId) clip
                 else {
-                    val dur = newDurationMs.coerceIn(200L, clip.durationMs)
-                    val maxStart = max(0L, clip.durationMs - dur)
+                    val clamped = newDurationMs.coerceIn(200L, clip.durationMs)
+                    val maxStart = max(0L, clip.durationMs - clamped)
                     clip.copy(
-                        trimDurationMs = dur,
+                        trimDurationMs = clamped,
+                        customDurationMs = clamped,
                         trimStartMs = clip.trimStartMs.coerceIn(0L, maxStart)
                     )
                 }
@@ -311,13 +345,70 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
         }
     }
 
-    fun moveClip(index: Int, delta: Int) {
+    fun clearClipCustomDuration(clipId: String) {
         _uiState.update { st ->
-            val target = index + delta
-            if (index !in st.clips.indices || target !in st.clips.indices) return@update st
+            val updated = st.clips.map { clip ->
+                if (clip.id != clipId) clip
+                else {
+                    val fallbackDur = min(st.globalTrimMs, clip.durationMs).coerceAtLeast(200L)
+                    val maxStart = max(0L, clip.durationMs - fallbackDur)
+                    clip.copy(
+                        customDurationMs = null,
+                        trimDurationMs = fallbackDur,
+                        trimStartMs = clip.trimStartMs.coerceIn(0L, maxStart)
+                    )
+                }
+            }
+            st.copy(clips = updated)
+        }
+    }
+
+    fun updateClipFraming(clipId: String, zoom: Float, panX: Float, panY: Float) {
+        val clampedZoom = zoom.coerceIn(0.25f, 4.0f)
+        val clampedPanX = panX.coerceIn(-1.5f, 1.5f)
+        val clampedPanY = panY.coerceIn(-1.5f, 1.5f)
+        _uiState.update { st ->
+            st.copy(
+                clips = st.clips.map { c ->
+                    if (c.id == clipId) c.copy(zoom = clampedZoom, panX = clampedPanX, panY = clampedPanY) else c
+                }
+            )
+        }
+    }
+
+    // Sets zoom so the ENTIRE video fits cleanly inside the current aspect ratio without cropping
+    fun fitClipInFrame(clipId: String) {
+        _uiState.update { st ->
+            val targetRatio = st.aspectRatio.floatRatio
+            st.copy(
+                clips = st.clips.map { c ->
+                    if (c.id != clipId) c
+                    else {
+                        val (baseX, baseY) = computeCoverBaseScales(c.width, c.height, targetRatio)
+                        val fitZoom = (1f / max(baseX, baseY)).coerceIn(0.25f, 1.0f)
+                        c.copy(zoom = fitZoom, panX = 0f, panY = 0f)
+                    }
+                }
+            )
+        }
+    }
+
+    fun resetClipFraming(clipId: String) {
+        updateClipFraming(clipId, zoom = 1f, panX = 0f, panY = 0f)
+    }
+
+    fun moveClip(index: Int, delta: Int) {
+        reorderClip(index, index + delta)
+    }
+
+    fun reorderClip(fromIndex: Int, toIndex: Int) {
+        _uiState.update { st ->
+            if (fromIndex !in st.clips.indices || toIndex !in st.clips.indices || fromIndex == toIndex) {
+                return@update st
+            }
             val list = st.clips.toMutableList()
-            val item = list.removeAt(index)
-            list.add(target, item)
+            val item = list.removeAt(fromIndex)
+            list.add(toIndex, item)
             st.copy(clips = list)
         }
     }
