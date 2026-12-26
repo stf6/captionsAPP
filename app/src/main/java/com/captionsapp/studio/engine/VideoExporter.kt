@@ -17,7 +17,6 @@ import androidx.media3.common.MediaItem
 import androidx.media3.common.MimeTypes
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.effect.BitmapOverlay
-import androidx.media3.effect.DefaultVideoFrameProcessor
 import androidx.media3.effect.OverlayEffect
 import androidx.media3.effect.Presentation
 import androidx.media3.effect.TextureOverlay
@@ -61,7 +60,6 @@ object VideoExporter {
         val plan = buildTimeline(state)
         require(plan.entries.isNotEmpty()) { "Add at least one video clip before exporting." }
 
-        // Preload crisp Apple iOS emoji bitmap before Media3 starts rendering frames
         val focusEmojiBitmap: Bitmap? = if (state.focus.enabled && state.focus.mode == FocusMode.EMOJI) {
             onProgress(0.02f, "Loading iOS focus emoji…")
             EmojiCache.loadIosEmojiBitmap(context, state.focus.emoji)
@@ -82,8 +80,7 @@ object VideoExporter {
                 (state.focus.enabled && state.focus.pulse) ||
                 state.transitionType != TransitionType.NONE
 
-        // Ping-pong 2-bitmap buffer so Media3 BitmapOverlay sees a new Bitmap reference (bitmap != lastBitmap)
-        // whenever content changes, without allocating per-frame Bitmaps.
+        // Ping-pong 2-bitmap buffer so Media3 BitmapOverlay detects updated frames without per-frame GC allocations
         val bmpA = Bitmap.createBitmap(outW, outH, Bitmap.Config.ARGB_8888)
         val bmpB = Bitmap.createBitmap(outW, outH, Bitmap.Config.ARGB_8888)
         val buffers = arrayOf(bmpA, bmpB)
@@ -99,7 +96,6 @@ object VideoExporter {
                 val entryIdx = active?.entry?.entryIndex ?: -1
                 val bucket = if (needsDynamicRedrawPerFrame) timeMs / 16L else entryIdx.toLong()
 
-                // Reuse unchanged bitmap reference on completely static frames to skip redundant GPU upload
                 if (entryIdx == lastRenderedEntryIdx && bucket == lastRenderedBucket && lastRenderedEntryIdx != -2) {
                     return buffers[bufIdx]
                 }
@@ -208,14 +204,9 @@ object VideoExporter {
                 }
             }
 
-            val videoFrameProcessorFactory = DefaultVideoFrameProcessor.Factory.Builder()
-                .setSdrWorkingColorSpace(DefaultVideoFrameProcessor.WORKING_COLOR_SPACE_ORIGINAL)
-                .build()
-
             transformer = Transformer.Builder(context)
                 .setVideoMimeType(MimeTypes.VIDEO_H264)
                 .setAudioMimeType(MimeTypes.AUDIO_AAC)
-                .setVideoFrameProcessorFactory(videoFrameProcessorFactory)
                 .addListener(object : Transformer.Listener {
                     override fun onCompleted(composition: Composition, exportResult: ExportResult) {
                         if (finished) return
