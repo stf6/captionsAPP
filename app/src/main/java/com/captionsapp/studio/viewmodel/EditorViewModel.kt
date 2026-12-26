@@ -15,11 +15,12 @@ import androidx.lifecycle.viewModelScope
 import com.captionsapp.studio.engine.AmbientAudioSynth
 import com.captionsapp.studio.engine.EmojiCache
 import com.captionsapp.studio.engine.FontManager
-import com.captionsapp.studio.engine.PresetStorage
+import com.captionsapp.studio.engine.PresetStore
 import com.captionsapp.studio.engine.VideoExporter
 import com.captionsapp.studio.model.AmbientPreset
 import com.captionsapp.studio.model.AspectRatioOption
-import com.captionsapp.studio.model.BUILTIN_PRESETS
+import com.captionsapp.studio.model.BUILTIN_FONTS
+import com.captionsapp.studio.model.BUILTIN_STYLE_PRESETS
 import com.captionsapp.studio.model.COLOR_WHITE_ARGB
 import com.captionsapp.studio.model.EditorUiState
 import com.captionsapp.studio.model.ExportProgressState
@@ -44,6 +45,10 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.drop
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -64,6 +69,11 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
         val keepAudio: Boolean
     )
 
+    private data class AutoSavePayload(
+        val snapshot: StylePreset,
+        val activePresetId: String?
+    )
+
     private val _uiState = MutableStateFlow(EditorUiState())
     val uiState: StateFlow<EditorUiState> = _uiState.asStateFlow()
 
@@ -79,17 +89,197 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
     private val failedSliceKeys = mutableSetOf<SliceCacheKey>()
 
     init {
-        preloadFocusEmoji(_uiState.value.focus.emoji)
         clearStaleSliceCacheFiles()
-        loadSavedPresets()
+        restorePersistedStyleAndObserveAutoSave()
     }
 
-    private fun loadSavedPresets() {
-        viewModelScope.launch(Dispatchers.IO) {
-            val custom = PresetStorage.loadCustomPresets(getApplication())
-            if (custom.isNotEmpty()) {
-                _uiState.update { it.copy(presets = BUILTIN_PRESETS + custom) }
+    private fun extractStyleSnapshot(
+        st: EditorUiState,
+        id: String = "last_style",
+        name: String = "Last Style"
+    ): StylePreset {
+        val safeAmbientPreset = if (st.ambient.preset == AmbientPreset.CUSTOM) {
+            AmbientPreset.NONE
+        } else {
+            st.ambient.preset
+        }
+        return StylePreset(
+            id = id,
+            name = name,
+            isBuiltIn = false,
+            accentColorArgb = st.accentColorArgb,
+            splitMode = st.splitMode,
+            textCase = st.textCase,
+            style = st.style,
+            focus = st.focus,
+            hypno = st.hypno,
+            transitionType = st.transitionType,
+            transitionDurationMs = st.transitionDurationMs,
+            ambientPreset = safeAmbientPreset,
+            ambientVolume = st.ambient.volume,
+            ambientFadeEdges = st.ambient.fadeEdges
+        )
+    }
+
+    private fun restorePersistedStyleAndObserveAutoSave() {
+        viewModelScope.launch {
+            val app = getApplication<Application>()
+            val (customFonts, userPresets, lastStyle) = withContext(Dispatchers.IO) {
+                val fonts = FontManager.loadSavedCustomFonts(app)
+                val presets = PresetStore.loadUserPresets(app)
+                val restored = PresetStore.loadLastStyle(app)
+                Triple(fonts, presets, restored)
             }
+
+            val allFonts = BUILTIN_FONTS + customFonts
+            val allPresets = BUILTIN_STYLE_PRESETS + userPresets
+
+            _uiState.update { st ->
+                if (lastStyle != null) {
+                    val snap = lastStyle.snapshot
+                    val resolvedFontId = if (allFonts.any { it.id == snap.style.fontId }) {
+                        snap.style.fontId
+                    } else {
+                        "libre_baskerville"
+                    }
+                    val validActiveId = lastStyle.activePresetId?.takeIf { id -> allPresets.any { it.id == id } }
+                    st.copy(
+                        availableFonts = allFonts,
+                        savedPresets = allPresets,
+                        activePresetId = validActiveId,
+                        accentColorArgb = snap.accentColorArgb,
+                        brushColorArgb = snap.accentColorArgb,
+                        splitMode = snap.splitMode,
+                        textCase = snap.textCase,
+                        style = snap.style.copy(fontId = resolvedFontId),
+                        focus = snap.focus,
+                        hypno = snap.hypno,
+                        transitionType = snap.transitionType,
+                        transitionDurationMs = snap.transitionDurationMs,
+                        ambient = st.ambient.copy(
+                            preset = snap.ambientPreset,
+                            volume = snap.ambientVolume,
+                            fadeEdges = snap.ambientFadeEdges
+                        )
+                    )
+                } else {
+                    st.copy(
+                        availableFonts = allFonts,
+                        savedPresets = allPresets
+                    )
+                }
+            }
+
+            val currentAfterRestore = _uiState.value
+            preloadFocusEmoji(currentAfterRestore.focus.emoji)
+            if (currentAfterRestore.ambient.preset != AmbientPreset.NONE &&
+                currentAfterRestore.ambient.preset != AmbientPreset.CUSTOM
+            ) {
+                prepareAmbientPreviewWav(currentAfterRestore.ambient.preset)
+            }
+
+            // Debounced auto-save whenever any style/FX/audio setting changes
+            _uiState
+                .map { AutoSavePayload(extractStyleSnapshot(it), it.activePresetId) }
+                .distinctUntilChanged()
+                .drop(1)
+                .collectLatest { payload ->
+                    delay(450L)
+                    withContext(Dispatchers.IO) {
+                        PresetStore.saveLastStyle(app, payload.snapshot, payload.activePresetId)
+                    }
+                }
+        }
+    }
+
+    private fun prepareAmbientPreviewWav(preset: AmbientPreset) {
+        if (preset == AmbientPreset.NONE || preset == AmbientPreset.CUSTOM) return
+        viewModelScope.launch {
+            val wav = AmbientAudioSynth.getOrGeneratePreviewLoopWav(getApplication(), preset)
+            if (wav != null && _uiState.value.ambient.preset == preset) {
+                _uiState.update { it.copy(ambientPreviewUri = Uri.fromFile(wav)) }
+            }
+        }
+    }
+
+    // ---------- Phase 3A: 1-Tap Saved Style Presets ----------
+    fun applyStylePreset(preset: StylePreset) {
+        _uiState.update { st ->
+            val resolvedFontId = if (st.availableFonts.any { it.id == preset.style.fontId }) {
+                preset.style.fontId
+            } else {
+                "libre_baskerville"
+            }
+            val nextAmbientPreviewUri = when (preset.ambientPreset) {
+                AmbientPreset.NONE -> null
+                AmbientPreset.CUSTOM -> st.ambient.customUri
+                else -> if (st.ambient.preset == preset.ambientPreset) st.ambientPreviewUri else null
+            }
+            st.copy(
+                activePresetId = preset.id,
+                accentColorArgb = preset.accentColorArgb,
+                brushColorArgb = preset.accentColorArgb,
+                splitMode = preset.splitMode,
+                textCase = preset.textCase,
+                style = preset.style.copy(fontId = resolvedFontId),
+                focus = preset.focus,
+                hypno = preset.hypno,
+                transitionType = preset.transitionType,
+                transitionDurationMs = preset.transitionDurationMs,
+                ambient = st.ambient.copy(
+                    preset = preset.ambientPreset,
+                    volume = preset.ambientVolume,
+                    fadeEdges = preset.ambientFadeEdges
+                ),
+                ambientPreviewUri = nextAmbientPreviewUri,
+                isAuditioningAudio = if (preset.ambientPreset == AmbientPreset.NONE) false else st.isAuditioningAudio,
+                statusMessage = "Applied preset: ${preset.name}"
+            )
+        }
+
+        if (preset.focus.enabled && preset.focus.mode == FocusMode.EMOJI) {
+            preloadFocusEmoji(preset.focus.emoji)
+        }
+        if (preset.ambientPreset != AmbientPreset.NONE && preset.ambientPreset != AmbientPreset.CUSTOM) {
+            prepareAmbientPreviewWav(preset.ambientPreset)
+        }
+    }
+
+    fun saveCurrentStyleAsPreset(rawName: String) {
+        val st = _uiState.value
+        val userCount = st.savedPresets.count { !it.isBuiltIn }
+        val cleanName = rawName.trim().ifEmpty { "My Style #${userCount + 1}" }.take(28)
+        val newId = "user_${System.currentTimeMillis()}_${UUID.randomUUID().toString().take(4)}"
+        val newPreset = extractStyleSnapshot(st, id = newId, name = cleanName)
+
+        val updatedList = st.savedPresets + newPreset
+        _uiState.update {
+            it.copy(
+                savedPresets = updatedList,
+                activePresetId = newId,
+                statusMessage = "Saved preset: $cleanName"
+            )
+        }
+        viewModelScope.launch(Dispatchers.IO) {
+            PresetStore.saveUserPresets(getApplication(), updatedList)
+        }
+    }
+
+    fun deleteStylePreset(presetId: String) {
+        val st = _uiState.value
+        val target = st.savedPresets.firstOrNull { it.id == presetId } ?: return
+        if (target.isBuiltIn) return
+
+        val updatedList = st.savedPresets.filterNot { it.id == presetId }
+        _uiState.update {
+            it.copy(
+                savedPresets = updatedList,
+                activePresetId = if (it.activePresetId == presetId) null else it.activePresetId,
+                statusMessage = "Deleted preset: ${target.name}"
+            )
+        }
+        viewModelScope.launch(Dispatchers.IO) {
+            PresetStore.saveUserPresets(getApplication(), updatedList)
         }
     }
 
@@ -121,116 +311,6 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
         }
     }
 
-    // ---------- Phase 3A: 1-Tap Built-in & Custom Style Presets ----------
-    fun applyPreset(preset: StylePreset) {
-        val targetAmbient = if (preset.ambientPreset == AmbientPreset.CUSTOM && _uiState.value.ambient.customUri == null) {
-            AmbientPreset.NONE
-        } else {
-            preset.ambientPreset
-        }
-
-        _uiState.update { st ->
-            val resolvedFontId = if (st.availableFonts.any { it.id == preset.style.fontId }) {
-                preset.style.fontId
-            } else {
-                st.availableFonts.firstOrNull()?.id ?: "libre_baskerville"
-            }
-
-            st.copy(
-                activePresetId = preset.id,
-                accentColorArgb = preset.accentColorArgb,
-                brushColorArgb = preset.accentColorArgb,
-                splitMode = preset.splitMode,
-                textCase = preset.textCase,
-                style = preset.style.copy(fontId = resolvedFontId),
-                focus = preset.focus,
-                hypno = preset.hypno,
-                transitionType = preset.transitionType,
-                transitionDurationMs = preset.transitionDurationMs,
-                ambient = st.ambient.copy(
-                    preset = targetAmbient,
-                    volume = preset.ambientVolume,
-                    fadeEdges = preset.ambientFadeEdges
-                ),
-                isAuditioningAudio = if (targetAmbient == AmbientPreset.NONE) false else st.isAuditioningAudio,
-                ambientPreviewUri = when (targetAmbient) {
-                    AmbientPreset.NONE -> null
-                    AmbientPreset.CUSTOM -> st.ambient.customUri
-                    else -> st.ambientPreviewUri
-                },
-                statusMessage = "Applied preset: ${preset.name}"
-            )
-        }
-
-        if (preset.focus.enabled && preset.focus.mode == FocusMode.EMOJI) {
-            preloadFocusEmoji(preset.focus.emoji)
-        }
-
-        if (targetAmbient != AmbientPreset.NONE && targetAmbient != AmbientPreset.CUSTOM) {
-            viewModelScope.launch {
-                val wav = AmbientAudioSynth.getOrGeneratePreviewLoopWav(getApplication(), targetAmbient)
-                if (wav != null && _uiState.value.ambient.preset == targetAmbient) {
-                    _uiState.update { it.copy(ambientPreviewUri = Uri.fromFile(wav)) }
-                }
-            }
-        }
-    }
-
-    fun saveCurrentAsPreset(rawName: String) {
-        val cleanName = rawName.trim().take(28)
-        if (cleanName.isEmpty()) {
-            postStatus("Enter a name for your preset.")
-            return
-        }
-        val st = _uiState.value
-        val existingCustom = st.presets.filter { !it.isBuiltIn }
-        val newPreset = StylePreset(
-            id = "custom_${System.currentTimeMillis()}",
-            name = cleanName,
-            isBuiltIn = false,
-            accentColorArgb = st.accentColorArgb,
-            splitMode = st.splitMode,
-            textCase = st.textCase,
-            style = st.style,
-            focus = st.focus,
-            hypno = st.hypno,
-            transitionType = st.transitionType,
-            transitionDurationMs = st.transitionDurationMs,
-            ambientPreset = if (st.ambient.preset == AmbientPreset.CUSTOM) AmbientPreset.NONE else st.ambient.preset,
-            ambientVolume = st.ambient.volume,
-            ambientFadeEdges = st.ambient.fadeEdges
-        )
-
-        val updatedCustom = existingCustom.filterNot { it.name.equals(cleanName, ignoreCase = true) } + newPreset
-        _uiState.update {
-            it.copy(
-                presets = BUILTIN_PRESETS + updatedCustom,
-                activePresetId = newPreset.id,
-                statusMessage = "Saved preset: $cleanName"
-            )
-        }
-        viewModelScope.launch(Dispatchers.IO) {
-            PresetStorage.saveCustomPresets(getApplication(), updatedCustom)
-        }
-    }
-
-    fun deleteCustomPreset(presetId: String) {
-        val st = _uiState.value
-        val target = st.presets.firstOrNull { it.id == presetId && !it.isBuiltIn } ?: return
-        val remainingCustom = st.presets.filter { !it.isBuiltIn && it.id != presetId }
-        _uiState.update {
-            it.copy(
-                presets = BUILTIN_PRESETS + remainingCustom,
-                activePresetId = if (it.activePresetId == presetId) null else it.activePresetId,
-                statusMessage = "Deleted preset: ${target.name}"
-            )
-        }
-        viewModelScope.launch(Dispatchers.IO) {
-            PresetStorage.saveCustomPresets(getApplication(), remainingCustom)
-        }
-    }
-
-    // Yields hardware codecs to ExoPlayer during live playback and resumes slicing when paused
     fun setPreviewPlaying(playing: Boolean) {
         isPreviewPlaying = playing
         if (playing) {
@@ -1398,12 +1478,7 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
         }
 
         if (preset != AmbientPreset.NONE && preset != AmbientPreset.CUSTOM) {
-            viewModelScope.launch {
-                val wav = AmbientAudioSynth.getOrGeneratePreviewLoopWav(getApplication(), preset)
-                if (wav != null && _uiState.value.ambient.preset == preset) {
-                    _uiState.update { it.copy(ambientPreviewUri = Uri.fromFile(wav)) }
-                }
-            }
+            prepareAmbientPreviewWav(preset)
         }
     }
 

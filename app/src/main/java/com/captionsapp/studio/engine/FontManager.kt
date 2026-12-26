@@ -59,6 +59,37 @@ object FontManager {
         return fallback
     }
 
+    fun loadSavedCustomFonts(context: Context): List<FontOption> {
+        val dir = File(context.filesDir, "custom_fonts")
+        if (!dir.exists() || !dir.isDirectory) return emptyList()
+        val files = dir.listFiles()
+            ?.filter { it.isFile && it.length() > 100L }
+            ?.sortedBy { it.lastModified() }
+            ?: return emptyList()
+
+        return files.mapNotNull { file ->
+            try {
+                // Verify the font still parses cleanly
+                Typeface.createFromFile(file)
+                val withoutTs = file.name.replace(Regex("^\\d+_"), "")
+                val cleanLabel = withoutTs
+                    .replace(Regex("\\.(ttf|otf)$", RegexOption.IGNORE_CASE), "")
+                    .replace('_', ' ')
+                    .trim()
+                    .ifEmpty { "Custom Font" }
+                    .take(28)
+                FontOption(
+                    id = "custom_${file.name}",
+                    displayName = "$cleanLabel (Custom)",
+                    customFilePath = file.absolutePath,
+                    isSerif = true
+                )
+            } catch (_: Throwable) {
+                null
+            }
+        }
+    }
+
     fun importCustomFont(context: Context, uri: Uri, rawDisplayName: String): FontOption? {
         return try {
             val dir = File(context.filesDir, "custom_fonts").apply { mkdirs() }
@@ -68,7 +99,6 @@ object FontManager {
                 dest.outputStream().use { output -> input.copyTo(output) }
             } ?: return null
 
-            // Validate the font file actually parses
             Typeface.createFromFile(dest)
 
             val cleanLabel = rawDisplayName

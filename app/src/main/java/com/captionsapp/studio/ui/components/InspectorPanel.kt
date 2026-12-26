@@ -62,12 +62,12 @@ import com.captionsapp.studio.model.HypnoBlendMode
 import com.captionsapp.studio.model.HypnoOverlayType
 import com.captionsapp.studio.model.PaintMode
 import com.captionsapp.studio.model.SplitMode
+import com.captionsapp.studio.model.StylePreset
 import com.captionsapp.studio.model.StyledWord
 import com.captionsapp.studio.model.TextCaseMode
 import com.captionsapp.studio.model.TransitionType
 import com.captionsapp.studio.ui.theme.BgDark
 import com.captionsapp.studio.ui.theme.BorderDark
-import com.captionsapp.studio.ui.theme.DangerRed
 import com.captionsapp.studio.ui.theme.PanelAlt
 import com.captionsapp.studio.ui.theme.PanelDark
 import com.captionsapp.studio.ui.theme.PinkAccent
@@ -150,15 +150,15 @@ fun InspectorPanel(
                     .verticalScroll(rememberScrollState()),
                 verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
-                // 0. Phase 3A: 1-Tap Style Presets
-                SectionCard(title = "Style Presets (1-Tap)") {
+                // 0. Phase 3A: 1-Tap Saved Style Presets (auto-restores last active style on launch)
+                SectionCard(title = "Style Presets (1-Tap Looks)") {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Text(
-                            text = "Saves font, colors, focus, hypno & audio",
+                            text = "Last look auto-saves on device",
                             color = TextMuted,
                             fontSize = 10.sp
                         )
@@ -171,45 +171,15 @@ fun InspectorPanel(
                         horizontalArrangement = Arrangement.spacedBy(6.dp),
                         verticalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
-                        state.presets.forEach { preset ->
-                            val isSelected = state.activePresetId == preset.id
-                            Row(
-                                modifier = Modifier
-                                    .clip(RoundedCornerShape(8.dp))
-                                    .background(if (isSelected) PinkAccent.copy(alpha = 0.2f) else BgDark)
-                                    .border(
-                                        1.dp,
-                                        if (isSelected) PinkAccent else BorderDark,
-                                        RoundedCornerShape(8.dp)
-                                    )
-                                    .clickable { viewModel.applyPreset(preset) }
-                                    .padding(horizontal = 8.dp, vertical = 5.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(5.dp)
-                            ) {
-                                Box(
-                                    modifier = Modifier
-                                        .size(8.dp)
-                                        .clip(CircleShape)
-                                        .background(Color(preset.accentColorArgb))
-                                )
-                                Text(
-                                    text = preset.name,
-                                    color = if (isSelected) PinkAccent else TextPrimary,
-                                    fontSize = 11.sp,
-                                    fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium
-                                )
-                                if (!preset.isBuiltIn) {
-                                    Icon(
-                                        imageVector = Icons.Default.Close,
-                                        contentDescription = "Delete preset",
-                                        tint = DangerRed.copy(alpha = 0.85f),
-                                        modifier = Modifier
-                                            .size(13.dp)
-                                            .clickable { viewModel.deleteCustomPreset(preset.id) }
-                                    )
-                                }
-                            }
+                        state.savedPresets.forEach { preset ->
+                            StylePresetChip(
+                                preset = preset,
+                                selected = state.activePresetId == preset.id,
+                                onApply = { viewModel.applyStylePreset(preset) },
+                                onDelete = if (!preset.isBuiltIn) {
+                                    { viewModel.deleteStylePreset(preset.id) }
+                                } else null
+                            )
                         }
                     }
                 }
@@ -701,10 +671,11 @@ fun InspectorPanel(
     }
 
     if (showSavePresetDialog) {
-        SavePresetDialog(
+        SaveStylePresetDialog(
+            suggestedName = "My Style #${state.savedPresets.count { !it.isBuiltIn } + 1}",
             onDismiss = { showSavePresetDialog = false },
             onSave = { name ->
-                viewModel.saveCurrentAsPreset(name)
+                viewModel.saveCurrentStyleAsPreset(name)
                 showSavePresetDialog = false
             }
         )
@@ -712,11 +683,57 @@ fun InspectorPanel(
 }
 
 @Composable
-private fun SavePresetDialog(
+private fun StylePresetChip(
+    preset: StylePreset,
+    selected: Boolean,
+    onApply: () -> Unit,
+    onDelete: (() -> Unit)?
+) {
+    Row(
+        modifier = Modifier
+            .clip(RoundedCornerShape(8.dp))
+            .background(if (selected) PinkAccent.copy(alpha = 0.22f) else BgDark)
+            .border(1.dp, if (selected) PinkAccent else BorderDark, RoundedCornerShape(8.dp))
+            .clickable { onApply() }
+            .padding(horizontal = 9.dp, vertical = 6.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(6.dp)
+    ) {
+        Box(
+            modifier = Modifier
+                .size(8.dp)
+                .clip(CircleShape)
+                .background(Color(preset.accentColorArgb))
+                .border(0.5.dp, Color.White.copy(alpha = 0.35f), CircleShape)
+        )
+        Text(
+            text = preset.name,
+            color = if (selected) PinkAccent else TextPrimary,
+            fontSize = 11.sp,
+            fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis
+        )
+        if (onDelete != null) {
+            Icon(
+                imageVector = Icons.Default.Close,
+                contentDescription = "Delete preset",
+                tint = TextMuted,
+                modifier = Modifier
+                    .size(14.dp)
+                    .clickable { onDelete() }
+            )
+        }
+    }
+}
+
+@Composable
+private fun SaveStylePresetDialog(
+    suggestedName: String,
     onDismiss: () -> Unit,
     onSave: (String) -> Unit
 ) {
-    var presetName by remember { mutableStateOf("") }
+    var name by remember { mutableStateOf(suggestedName) }
 
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -732,15 +749,15 @@ private fun SavePresetDialog(
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text(
-                    text = "Saves your current typography, accent colors, Center Focus Point, Hypno Overlay, transitions, and ambient audio settings for 1-tap reuse.",
+                    text = "Saves your current font, caption size/layout, accent color, focus point, hypno overlay, clip transition, and ambient audio.",
                     color = TextMuted,
                     fontSize = 12.sp
                 )
                 OutlinedTextField(
-                    value = presetName,
-                    onValueChange = { presetName = it.take(28) },
+                    value = name,
+                    onValueChange = { name = it.take(28) },
                     singleLine = true,
-                    placeholder = { Text("e.g. Pink Serif Hypno", color = TextMuted, fontSize = 12.sp) },
+                    placeholder = { Text("e.g. Pink Hypno Reels", fontSize = 13.sp, color = TextMuted) },
                     textStyle = TextStyle(color = TextPrimary, fontSize = 13.sp),
                     colors = OutlinedTextFieldDefaults.colors(
                         focusedBorderColor = PinkAccent,
@@ -760,8 +777,7 @@ private fun SavePresetDialog(
         },
         confirmButton = {
             Button(
-                onClick = { onSave(presetName) },
-                enabled = presetName.trim().isNotEmpty(),
+                onClick = { onSave(name) },
                 colors = ButtonDefaults.buttonColors(
                     containerColor = PinkAccent,
                     contentColor = Color(0xFF130B12)

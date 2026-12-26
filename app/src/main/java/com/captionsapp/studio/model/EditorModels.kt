@@ -150,14 +150,14 @@ data class StylePreset(
     val ambientFadeEdges: Boolean = true
 )
 
-val BUILTIN_PRESETS: List<StylePreset> = listOf(
+val BUILTIN_STYLE_PRESETS: List<StylePreset> = listOf(
     StylePreset(
-        id = "builtin_pink_hypno",
-        name = "Pink Hypno",
+        id = "builtin_pink_serif_hypno",
+        name = "Pink Serif Hypno",
         isBuiltIn = true,
         accentColorArgb = COLOR_PINK_ARGB,
         splitMode = SplitMode.ONE,
-        textCase = TextCaseMode.LOWER,
+        textCase = TextCaseMode.AS_IS,
         style = CaptionStyle(
             fontId = "libre_baskerville",
             isBold = false,
@@ -166,11 +166,11 @@ val BUILTIN_PRESETS: List<StylePreset> = listOf(
             posYPercent = 50f,
             shadowStrength = 40f,
             letterSpacingEm = -0.01f,
-            popAnim = true,
-            dimBackground = false
+            popAnim = false,
+            dimBackground = true
         ),
         focus = FocusPointConfig(
-            enabled = true,
+            enabled = false,
             mode = FocusMode.EMOJI,
             emoji = "\uD83C\uDF00",
             sizePx = 132f,
@@ -182,68 +182,111 @@ val BUILTIN_PRESETS: List<StylePreset> = listOf(
         hypno = HypnoOverlayConfig(
             type = HypnoOverlayType.SPIRAL,
             blendMode = HypnoBlendMode.SCREEN,
-            opacity = 28f,
+            opacity = 34f,
             speed = 1.0f,
             density = 6,
             colorArgb = COLOR_PINK_ARGB,
             reverse = false
         ),
         transitionType = TransitionType.PINK_FLASH,
-        transitionDurationMs = 160L,
+        transitionDurationMs = 180L,
         ambientPreset = AmbientPreset.PAD_432,
         ambientVolume = 45f,
         ambientFadeEdges = true
     ),
     StylePreset(
         id = "builtin_minimal_white",
-        name = "Clean White",
+        name = "Minimal White Reels",
         isBuiltIn = true,
         accentColorArgb = COLOR_WHITE_ARGB,
+        splitMode = SplitMode.TWO,
+        textCase = TextCaseMode.LOWER,
+        style = CaptionStyle(
+            fontId = "playfair",
+            isBold = false,
+            isItalic = false,
+            fontSizePx = 118f,
+            posYPercent = 52f,
+            shadowStrength = 45f,
+            letterSpacingEm = 0.0f,
+            popAnim = true,
+            dimBackground = false
+        ),
+        focus = FocusPointConfig(enabled = false),
+        hypno = HypnoOverlayConfig(type = HypnoOverlayType.NONE),
+        transitionType = TransitionType.NONE,
+        transitionDurationMs = 160L,
+        ambientPreset = AmbientPreset.NONE,
+        ambientVolume = 40f,
+        ambientFadeEdges = true
+    ),
+    StylePreset(
+        id = "builtin_center_focus_dream",
+        name = "Center Focus Dream",
+        isBuiltIn = true,
+        accentColorArgb = 0xFFFF9EE5.toInt(),
         splitMode = SplitMode.ONE,
         textCase = TextCaseMode.AS_IS,
         style = CaptionStyle(
             fontId = "dm_serif",
             isBold = false,
             isItalic = false,
-            fontSizePx = 132f,
+            fontSizePx = 114f,
             posYPercent = 50f,
-            shadowStrength = 45f,
+            shadowStrength = 38f,
             letterSpacingEm = -0.01f,
             popAnim = false,
-            dimBackground = false
-        ),
-        focus = FocusPointConfig(enabled = false),
-        hypno = HypnoOverlayConfig(type = HypnoOverlayType.NONE),
-        transitionType = TransitionType.NONE,
-        transitionDurationMs = 180L,
-        ambientPreset = AmbientPreset.NONE,
-        ambientVolume = 40f,
-        ambientFadeEdges = true
-    ),
-    StylePreset(
-        id = "builtin_velvet_aura",
-        name = "Velvet Aura",
-        isBuiltIn = true,
-        accentColorArgb = 0xFFFF9EE5.toInt(),
-        splitMode = SplitMode.TWO,
-        textCase = TextCaseMode.LOWER,
-        style = CaptionStyle(
-            fontId = "playfair",
-            isBold = false,
-            isItalic = true,
-            fontSizePx = 122f,
-            posYPercent = 50f,
-            shadowStrength = 45f,
-            letterSpacingEm = 0.01f,
-            popAnim = true,
             dimBackground = true
         ),
         focus = FocusPointConfig(
             enabled = true,
             mode = FocusMode.EMOJI,
+            emoji = "\uD83C\uDF00",
+            sizePx = 140f,
+            captionGapPx = 56f,
+            pulse = true,
+            glow = true,
+            glowColorArgb = COLOR_PINK_ARGB
+        ),
+        hypno = HypnoOverlayConfig(
+            type = HypnoOverlayType.RINGS,
+            blendMode = HypnoBlendMode.SCREEN,
+            opacity = 28f,
+            speed = 0.9f,
+            density = 6,
+            colorArgb = 0xFFFF9EE5.toInt(),
+            reverse = false
+        ),
+        transitionType = TransitionType.WHITE_FLASH,
+        transitionDurationMs = 160L,
+        ambientPreset = AmbientPreset.CRYSTAL_BOWLS,
+        ambientVolume = 42f,
+        ambientFadeEdges = true
+    ),
+    StylePreset(
+        id = "builtin_deep_theta_velvet",
+        name = "Deep Theta Velvet",
+        isBuiltIn = true,
+        accentColorArgb = 0xFFB98BFF.toInt(),
+        splitMode = SplitMode.TWO,
+        textCase = TextCaseMode.LOWER,
+        style = CaptionStyle(
+            fontId = "cormorant",
+            isBold = false,
+            isItalic = true,
+            fontSizePx = 136f,
+            posYPercent = 50f,
+            shadowStrength = 50f,
+            letterSpacingEm = 0.01f,
+            popAnim = false,
+            dimBackground = true
+        ),
+        focus = FocusPointConfig(
+            enabled = true,
+            mode = FocusMode.RING,
             emoji = "\u2728",
             sizePx = 126f,
-            captionGapPx = 56f,
+            captionGapPx = 52f,
             pulse = true,
             glow = true,
             glowColorArgb = 0xFFB98BFF.toInt()
@@ -251,50 +294,16 @@ val BUILTIN_PRESETS: List<StylePreset> = listOf(
         hypno = HypnoOverlayConfig(
             type = HypnoOverlayType.AURA,
             blendMode = HypnoBlendMode.SCREEN,
-            opacity = 38f,
+            opacity = 42f,
             speed = 0.8f,
-            density = 6,
+            density = 5,
             colorArgb = 0xFFB98BFF.toInt(),
             reverse = false
         ),
         transitionType = TransitionType.DIP_BLACK,
-        transitionDurationMs = 200L,
+        transitionDurationMs = 220L,
         ambientPreset = AmbientPreset.THETA_6HZ,
-        ambientVolume = 50f,
-        ambientFadeEdges = true
-    ),
-    StylePreset(
-        id = "builtin_golden_cinema",
-        name = "Golden Cinema",
-        isBuiltIn = true,
-        accentColorArgb = 0xFFFFE066.toInt(),
-        splitMode = SplitMode.TWO,
-        textCase = TextCaseMode.AS_IS,
-        style = CaptionStyle(
-            fontId = "cormorant",
-            isBold = true,
-            isItalic = false,
-            fontSizePx = 136f,
-            posYPercent = 52f,
-            shadowStrength = 55f,
-            letterSpacingEm = 0.02f,
-            popAnim = false,
-            dimBackground = true
-        ),
-        focus = FocusPointConfig(enabled = false),
-        hypno = HypnoOverlayConfig(
-            type = HypnoOverlayType.RINGS,
-            blendMode = HypnoBlendMode.SOFT_LIGHT,
-            opacity = 24f,
-            speed = 0.7f,
-            density = 5,
-            colorArgb = 0xFFFFE066.toInt(),
-            reverse = false
-        ),
-        transitionType = TransitionType.WHITE_FLASH,
-        transitionDurationMs = 150L,
-        ambientPreset = AmbientPreset.CRYSTAL_BOWLS,
-        ambientVolume = 45f,
+        ambientVolume = 48f,
         ambientFadeEdges = true
     )
 )
@@ -443,9 +452,9 @@ data class EditorUiState(
     val ambient: AmbientAudioConfig = AmbientAudioConfig(),
     val ambientPreviewUri: Uri? = null,
     val isAuditioningAudio: Boolean = false,
-    val presets: List<StylePreset> = BUILTIN_PRESETS,
-    val activePresetId: String? = null,
     val availableFonts: List<FontOption> = BUILTIN_FONTS,
+    val savedPresets: List<StylePreset> = BUILTIN_STYLE_PRESETS,
+    val activePresetId: String? = null,
     val exportConfig: ExportConfig = ExportConfig(),
     val exportState: ExportProgressState = ExportProgressState.Idle,
     val isImporting: Boolean = false,
