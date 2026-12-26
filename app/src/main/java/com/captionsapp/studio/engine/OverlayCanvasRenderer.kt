@@ -38,6 +38,12 @@ import kotlin.math.sin
 // Luminescent Mist, Love Hearts, Bold Sticker, Gradient, 3D Pop) identically across preview & export.
 object OverlayCanvasRenderer {
 
+    enum class OverlayLayerMode {
+        ALL,
+        BEHIND_TEXT_ONLY,
+        FRONT_ONLY
+    }
+
     data class CaptionBounds(
         val left: Float,
         val top: Float,
@@ -88,14 +94,19 @@ object OverlayCanvasRenderer {
         isVoiceSynced: Boolean = false,
         activeWordHighlight: Boolean = false,
         accentColorArgb: Int = Color.WHITE,
-        settledPreviewOverride: Boolean = false
+        settledPreviewOverride: Boolean = false,
+        layerMode: OverlayLayerMode = OverlayLayerMode.ALL,
+        skipCaptions: Boolean = false
     ): CaptionBounds? {
         val w = width.toFloat()
         val h = height.toFloat()
         if (w <= 0f || h <= 0f) return null
 
+        val drawBackdrop = layerMode == OverlayLayerMode.ALL
+        val drawFrontChrome = layerMode == OverlayLayerMode.ALL || layerMode == OverlayLayerMode.FRONT_ONLY
+
         // 1. Soft background dim
-        if (style.dimBackground) {
+        if (drawBackdrop && style.dimBackground) {
             val dimPaint = Paint().apply {
                 color = Color.argb(66, 0, 0, 0)
             }
@@ -103,7 +114,7 @@ object OverlayCanvasRenderer {
         }
 
         // 2. Smooth clip boundary transition
-        if (active != null && transitionType != TransitionType.NONE && transitionDurationMs > 0L) {
+        if (drawFrontChrome && active != null && transitionType != TransitionType.NONE && transitionDurationMs > 0L) {
             drawTransitionOverlay(
                 canvas = canvas,
                 w = w,
@@ -116,8 +127,8 @@ object OverlayCanvasRenderer {
             )
         }
 
-        // 3. 60fps Hypno Overlay (in live preview via AGSL RuntimeShader; in export via HypnoGlEffect)
-        if (hypnoForPreview != null) {
+        // 3. 60fps Hypno Overlay (in live preview via AGSL RuntimeShader; in export via HypnoGlEffect / DepthCompositeGlEffect)
+        if (drawBackdrop && hypnoForPreview != null) {
             HypnoOverlayRenderer.drawPreviewHypno(
                 canvas = canvas,
                 width = width,
@@ -130,7 +141,7 @@ object OverlayCanvasRenderer {
         val scaleFactor = min(w, h) / 1080f
 
         // 4. Center Focus Point (iOS Emoji, Glowing Dot, or Concentric Ring)
-        if (focus.enabled) {
+        if (drawFrontChrome && focus.enabled) {
             drawCenterFocusPoint(
                 canvas = canvas,
                 w = w,
@@ -141,6 +152,8 @@ object OverlayCanvasRenderer {
                 emojiBitmap = focusEmojiBitmap
             )
         }
+
+        if (skipCaptions) return null
 
         // 5. Styled & Animated Captions (Clip-Synced OR Voice-Synced)
         val effectiveAnim = if (style.animationType != TextAnimationType.NONE) {

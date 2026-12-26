@@ -2,7 +2,10 @@ package com.captionsapp.studio.ui.components
 
 import android.graphics.Bitmap
 import android.view.HapticFeedbackConstants
+import android.graphics.Paint
+import android.graphics.RectF
 import android.view.LayoutInflater
+import android.view.TextureView
 import androidx.annotation.OptIn
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
@@ -82,9 +85,13 @@ import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.trackselection.DefaultTrackSelector
 import androidx.media3.ui.PlayerView
 import com.captionsapp.studio.R
+import com.captionsapp.studio.engine.BodyVfxRenderer
+import com.captionsapp.studio.engine.HypnoOverlayRenderer
 import com.captionsapp.studio.engine.OverlayCanvasRenderer
+import com.captionsapp.studio.engine.PersonDepthSegmenter
 import com.captionsapp.studio.model.ActiveTimelinePosition
 import com.captionsapp.studio.model.AmbientPreset
+import com.captionsapp.studio.model.BodyVfxType
 import com.captionsapp.studio.model.EditorUiState
 import com.captionsapp.studio.model.HypnoOverlayType
 import com.captionsapp.studio.model.TextAnimationType
@@ -96,6 +103,7 @@ import com.captionsapp.studio.model.aspectRatioDisplayLabel
 import com.captionsapp.studio.model.computeCoverBaseScales
 import com.captionsapp.studio.model.findEntryAt
 import com.captionsapp.studio.model.findVoiceSegmentAt
+import com.captionsapp.studio.model.isDepthMaskActive
 import com.captionsapp.studio.model.resolveAspectRatioFloat
 import com.captionsapp.studio.ui.theme.BgDark
 import com.captionsapp.studio.ui.theme.BorderDark
@@ -188,6 +196,15 @@ fun PreviewPanel(
             }
         }
     }
+
+    val playerViews = remember { arrayOfNulls<PlayerView>(2) }
+    var depthCutoutBitmap by remember { mutableStateOf<Bitmap?>(null) }
+    var depthEdgeBitmap by remember { mutableStateOf<Bitmap?>(null) }
+    var depthClipIdMatched by remember { mutableStateOf<String?>(null) }
+
+    val depthMaskActive = isDepthMaskActive(state.depth)
+    val latestDepthConfig by rememberUpdatedState(state.depth)
+    val latestActiveSlot by rememberUpdatedState(activeSlot)
 
     val trackSelectors = remember(context) {
         arrayOf(DefaultTrackSelector(context), DefaultTrackSelector(context))
@@ -334,6 +351,7 @@ fun PreviewPanel(
 
     val needsContinuousIdleClock = !isPlaying && (
         state.hypno.type != HypnoOverlayType.NONE ||
+            (state.depth.enabled && state.depth.bodyVfx != BodyVfxType.NONE) ||
             state.style.animationType == TextAnimationType.FLOAT_WAVE ||
             state.style.designStyle == TextDesignStyle.TV_RETRO ||
             state.style.designStyle == TextDesignStyle.LUMINESCENT ||
@@ -586,6 +604,97 @@ fun PreviewPanel(
         onActiveClipChanged(activeClip?.id)
     }
 
+    // Real-time continuous offline Person Depth Mask loop during playback (~20-30fps, zero UI jank)
+    LaunchedEffect(depthMaskActive, isPlaying, plan.entries.isNotEmpty()) {
+        if (!depthMaskActive || plan.entries.isEmpty()) {
+            depthCutoutBitmap = null
+            depthEdgeBitmap = null
+            depthClipIdMatched = null
+            return@LaunchedEffect
+        }
+        if (!isPlaying) return@LaunchedEffect
+
+        while (depthMaskActive && isPlaying) {
+            val tv = playerViews[latestActiveSlot]?.videoSurfaceView as? TextureView
+            val clipNow = latestActiveClip
+            if (tv != null && tv.isAvailable && tv.width > 8 && tv.height > 8 && clipNow != null) {
+                val capW = tv.width.coerceAtMost(320).coerceAtLeast(96)
+                val capH = ((capW.toFloat() * tv.height.toFloat()) / tv.width.toFloat()).roundToInt().coerceIn(96, 560)
+                val captured = try {
+                    tv.getBitmap(capW, capH)
+                } catch (_: Throwable) {
+                    null
+                }
+                if (captured != null) {
+                    val dCfg = latestDepthConfig
+                    val res = PersonDepthSegmenter.segmentForPreview(
+                        srcFrameBitmap = captured,
+                        threshold = dCfg.maskThreshold,
+                        edgeSoftness = dCfg.edgeSoftness,
+                        computeEdgeGlow = dCfg.bodyVfx == BodyVfxType.BODY_OUTLINE,
+                        edgeColorArgb = dCfg.vfxColorArgb
+                    )
+                    captured.recycle()
+                    if (res != null) {
+                        depthCutoutBitmap = res.cutoutBitmap
+                        depthEdgeBitmap = res.edgeGlowBitmap
+                        depthClipIdMatched = clipNow.id
+                    }
+                }
+            }
+            delay(28L)
+        }
+    }
+
+    // Paused / scrubbed / settings-changed Person Depth Mask refresh (retries briefly until TextureView paints first frame)
+    LaunchedEffect(
+        depthMaskActive,
+        isPlaying,
+        activeClip?.id,
+        activeSlot,
+        currentTimeMs / 80L,
+        state.depth.maskThreshold,
+        state.depth.edgeSoftness,
+        state.depth.bodyVfx,
+        state.depth.vfxColorArgb
+    ) {
+        if (!depthMaskActive || isPlaying || plan.entries.isEmpty()) return@LaunchedEffect
+        val clipNow = activeClip ?: return@LaunchedEffect
+
+        for (attempt in 0 until 5) {
+            delay(if (attempt == 0) 90L else 140L)
+            val tv = playerViews[activeSlot]?.videoSurfaceView as? TextureView
+            if (tv != null && tv.isAvailable && tv.width > 8 && tv.height > 8) {
+                val capW = tv.width.coerceAtMost(360).coerceAtLeast(96)
+                val capH = ((capW.toFloat() * tv.height.toFloat()) / tv.width.toFloat()).roundToInt().coerceIn(96, 620)
+                val captured = try {
+                    tv.getBitmap(capW, capH)
+                } catch (_: Throwable) {
+                    null
+                }
+                if (captured != null) {
+                    val midPx = captured.getPixel(capW / 2, capH / 2)
+                    val topPx = captured.getPixel(capW / 3, capH / 3)
+                    val isLikelyBlank = (midPx and 0x00FFFFFF) == 0 && (topPx and 0x00FFFFFF) == 0
+                    val res = PersonDepthSegmenter.segmentForPreview(
+                        srcFrameBitmap = captured,
+                        threshold = state.depth.maskThreshold,
+                        edgeSoftness = state.depth.edgeSoftness,
+                        computeEdgeGlow = state.depth.bodyVfx == BodyVfxType.BODY_OUTLINE,
+                        edgeColorArgb = state.depth.vfxColorArgb
+                    )
+                    captured.recycle()
+                    if (res != null) {
+                        depthCutoutBitmap = res.cutoutBitmap
+                        depthEdgeBitmap = res.edgeGlowBitmap
+                        depthClipIdMatched = clipNow.id
+                    }
+                    if (!isLikelyBlank) break
+                }
+            }
+        }
+    }
+
     val fontOption = remember(state.availableFonts, state.style.fontId) {
         state.availableFonts.firstOrNull { it.id == state.style.fontId } ?: state.availableFonts.firstOrNull()
     }
@@ -652,6 +761,9 @@ fun PreviewPanel(
                     letterSpacing = 0.8.sp
                 )
                 Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    if (depthMaskActive) {
+                        BadgePill("Depth AI")
+                    }
                     if (plan.isVoiceSynced) {
                         BadgePill("Voice-Synced")
                     }
@@ -859,9 +971,11 @@ fun PreviewPanel(
                             factory = { ctx ->
                                 (LayoutInflater.from(ctx).inflate(R.layout.view_texture_player, null) as PlayerView).apply {
                                     player = players[0]
+                                    playerViews[0] = this
                                 }
                             },
                             update = { view ->
+                                playerViews[0] = view
                                 if (view.player !== players[0]) view.player = players[0]
                             },
                             modifier = Modifier
@@ -881,9 +995,11 @@ fun PreviewPanel(
                             factory = { ctx ->
                                 (LayoutInflater.from(ctx).inflate(R.layout.view_texture_player, null) as PlayerView).apply {
                                     player = players[1]
+                                    playerViews[1] = this
                                 }
                             },
                             update = { view ->
+                                playerViews[1] = view
                                 if (view.player !== players[1]) view.player = players[1]
                             },
                             modifier = Modifier
@@ -921,27 +1037,147 @@ fun PreviewPanel(
                             plan.isVoiceSynced && isPlaying -> currentTimeMs
                             else -> overlayTimeMs
                         }
-                        val drawnBounds = OverlayCanvasRenderer.drawOverlay(
-                            canvas = drawContext.canvas.nativeCanvas,
-                            width = size.width.toInt(),
-                            height = size.height.toInt(),
-                            context = context,
-                            active = displayActivePos,
-                            previewWordsFallback = previewFallbackWords,
-                            style = state.style,
-                            fontOption = fontOption,
-                            focus = state.focus,
-                            focusEmojiBitmap = focusEmojiBitmap,
-                            transitionType = state.transitionType,
-                            transitionDurationMs = state.transitionDurationMs,
-                            globalTimeMs = effectiveGlobalMs,
-                            hypnoForPreview = state.hypno,
-                            voiceSegment = activeVoiceSegment,
-                            isVoiceSynced = plan.isVoiceSynced,
-                            activeWordHighlight = state.voice.activeWordHighlight,
-                            accentColorArgb = state.accentColorArgb,
-                            settledPreviewOverride = settledAtRest
-                        )
+                        val nativeCanvas = drawContext.canvas.nativeCanvas
+                        val canvasW = size.width.toInt()
+                        val canvasH = size.height.toInt()
+                        val drawnBounds: OverlayCanvasRenderer.CaptionBounds?
+
+                        if (depthMaskActive) {
+                            if (state.style.dimBackground) {
+                                val dimPaint = Paint().apply { color = android.graphics.Color.argb(66, 0, 0, 0) }
+                                nativeCanvas.drawRect(0f, 0f, size.width, size.height, dimPaint)
+                            }
+                            if (state.depth.hypnoBehindPerson) {
+                                HypnoOverlayRenderer.drawPreviewHypno(
+                                    canvas = nativeCanvas,
+                                    width = canvasW,
+                                    height = canvasH,
+                                    globalTimeSec = effectiveGlobalMs / 1000f,
+                                    config = state.hypno
+                                )
+                            }
+                            if (state.depth.bodyVfx != BodyVfxType.NONE && state.depth.bodyVfx != BodyVfxType.BODY_OUTLINE) {
+                                BodyVfxRenderer.drawBehindSubjectVfx(
+                                    canvas = nativeCanvas,
+                                    width = canvasW,
+                                    height = canvasH,
+                                    globalTimeSec = effectiveGlobalMs / 1000f,
+                                    config = state.depth
+                                )
+                            }
+                            val behindBounds = if (state.depth.textBehindPerson) {
+                                OverlayCanvasRenderer.drawOverlay(
+                                    canvas = nativeCanvas,
+                                    width = canvasW,
+                                    height = canvasH,
+                                    context = context,
+                                    active = displayActivePos,
+                                    previewWordsFallback = previewFallbackWords,
+                                    style = state.style,
+                                    fontOption = fontOption,
+                                    focus = state.focus,
+                                    focusEmojiBitmap = focusEmojiBitmap,
+                                    transitionType = state.transitionType,
+                                    transitionDurationMs = state.transitionDurationMs,
+                                    globalTimeMs = effectiveGlobalMs,
+                                    hypnoForPreview = null,
+                                    voiceSegment = activeVoiceSegment,
+                                    isVoiceSynced = plan.isVoiceSynced,
+                                    activeWordHighlight = state.voice.activeWordHighlight,
+                                    accentColorArgb = state.accentColorArgb,
+                                    settledPreviewOverride = settledAtRest,
+                                    layerMode = OverlayCanvasRenderer.OverlayLayerMode.BEHIND_TEXT_ONLY,
+                                    skipCaptions = false
+                                )
+                            } else null
+
+                            val fgBmp = depthCutoutBitmap
+                            val edgeBmp = depthEdgeBitmap
+                            if (activeClip != null && fgBmp != null && !fgBmp.isRecycled) {
+                                val (baseX, baseY) = computeCoverBaseScales(
+                                    activeClip.width,
+                                    activeClip.height,
+                                    resolvedRatio
+                                )
+                                nativeCanvas.save()
+                                nativeCanvas.translate(
+                                    size.width / 2f + activeClip.panX * size.width,
+                                    size.height / 2f + activeClip.panY * size.height
+                                )
+                                nativeCanvas.scale(baseX * activeClip.zoom, baseY * activeClip.zoom)
+                                val bmpPaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
+                                val dst = RectF(-size.width / 2f, -size.height / 2f, size.width / 2f, size.height / 2f)
+                                nativeCanvas.drawBitmap(fgBmp, null, dst, bmpPaint)
+                                if (state.depth.bodyVfx == BodyVfxType.BODY_OUTLINE && edgeBmp != null && !edgeBmp.isRecycled) {
+                                    nativeCanvas.translate(-size.width / 2f, -size.height / 2f)
+                                    BodyVfxRenderer.drawSilhouetteEdgePreview(
+                                        canvas = nativeCanvas,
+                                        width = size.width,
+                                        height = size.height,
+                                        edgeBitmap = edgeBmp,
+                                        globalTimeSec = effectiveGlobalMs / 1000f,
+                                        config = state.depth
+                                    )
+                                }
+                                nativeCanvas.restore()
+                            }
+
+                            if (!state.depth.hypnoBehindPerson) {
+                                HypnoOverlayRenderer.drawPreviewHypno(
+                                    canvas = nativeCanvas,
+                                    width = canvasW,
+                                    height = canvasH,
+                                    globalTimeSec = effectiveGlobalMs / 1000f,
+                                    config = state.hypno
+                                )
+                            }
+                            val frontBounds = OverlayCanvasRenderer.drawOverlay(
+                                canvas = nativeCanvas,
+                                width = canvasW,
+                                height = canvasH,
+                                context = context,
+                                active = displayActivePos,
+                                previewWordsFallback = previewFallbackWords,
+                                style = state.style,
+                                fontOption = fontOption,
+                                focus = state.focus,
+                                focusEmojiBitmap = focusEmojiBitmap,
+                                transitionType = state.transitionType,
+                                transitionDurationMs = state.transitionDurationMs,
+                                globalTimeMs = effectiveGlobalMs,
+                                hypnoForPreview = null,
+                                voiceSegment = activeVoiceSegment,
+                                isVoiceSynced = plan.isVoiceSynced,
+                                activeWordHighlight = state.voice.activeWordHighlight,
+                                accentColorArgb = state.accentColorArgb,
+                                settledPreviewOverride = settledAtRest,
+                                layerMode = OverlayCanvasRenderer.OverlayLayerMode.FRONT_ONLY,
+                                skipCaptions = state.depth.textBehindPerson
+                            )
+                            drawnBounds = behindBounds ?: frontBounds
+                        } else {
+                            drawnBounds = OverlayCanvasRenderer.drawOverlay(
+                                canvas = nativeCanvas,
+                                width = canvasW,
+                                height = canvasH,
+                                context = context,
+                                active = displayActivePos,
+                                previewWordsFallback = previewFallbackWords,
+                                style = state.style,
+                                fontOption = fontOption,
+                                focus = state.focus,
+                                focusEmojiBitmap = focusEmojiBitmap,
+                                transitionType = state.transitionType,
+                                transitionDurationMs = state.transitionDurationMs,
+                                globalTimeMs = effectiveGlobalMs,
+                                hypnoForPreview = state.hypno,
+                                voiceSegment = activeVoiceSegment,
+                                isVoiceSynced = plan.isVoiceSynced,
+                                activeWordHighlight = state.voice.activeWordHighlight,
+                                accentColorArgb = state.accentColorArgb,
+                                settledPreviewOverride = settledAtRest
+                            )
+                        }
                         captionBoundsHolder.bounds = drawnBounds
 
                         if (activeClip != null && size.width > 1f && size.height > 1f) {

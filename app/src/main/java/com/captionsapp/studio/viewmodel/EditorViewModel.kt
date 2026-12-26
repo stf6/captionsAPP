@@ -19,6 +19,7 @@ import com.captionsapp.studio.engine.PresetStore
 import com.captionsapp.studio.engine.VideoExporter
 import com.captionsapp.studio.engine.VoiceTranscriber
 import com.captionsapp.studio.model.AmbientPreset
+import com.captionsapp.studio.model.BodyVfxType
 import com.captionsapp.studio.model.AspectRatioOption
 import com.captionsapp.studio.model.BUILTIN_FONTS
 import com.captionsapp.studio.model.BUILTIN_STYLE_PRESETS
@@ -124,6 +125,7 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
             style = st.style,
             focus = st.focus,
             hypno = st.hypno,
+            depth = st.depth,
             transitionType = st.transitionType,
             transitionDurationMs = st.transitionDurationMs,
             ambientPreset = safeAmbientPreset,
@@ -171,6 +173,7 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
                         style = snap.style.copy(fontId = resolvedFontId),
                         focus = snap.focus,
                         hypno = snap.hypno,
+                        depth = snap.depth,
                         transitionType = snap.transitionType,
                         transitionDurationMs = snap.transitionDurationMs,
                         ambient = base.ambient.copy(
@@ -575,6 +578,7 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
                 style = preset.style.copy(fontId = resolvedFontId),
                 focus = preset.focus,
                 hypno = preset.hypno,
+                depth = preset.depth,
                 transitionType = preset.transitionType,
                 transitionDurationMs = preset.transitionDurationMs,
                 ambient = st.ambient.copy(
@@ -1960,6 +1964,111 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
 
     fun setHypnoReverse(reverse: Boolean) {
         _uiState.update { it.copy(hypno = it.hypno.copy(reverse = reverse), activePresetId = null) }
+    }
+
+    // ---------- Offline Person Depth Mask & Behind-Subject Body VFX ----------
+    fun setDepthEnabled(enabled: Boolean) {
+        _uiState.update { st ->
+            val d = st.depth
+            val nextTextBehind = if (enabled && !d.textBehindPerson && !d.hypnoBehindPerson && d.bodyVfx == BodyVfxType.NONE) {
+                true
+            } else d.textBehindPerson
+            st.copy(
+                depth = d.copy(enabled = enabled, textBehindPerson = nextTextBehind),
+                activePresetId = null
+            )
+        }
+    }
+
+    fun setTextBehindPerson(enabled: Boolean) {
+        _uiState.update { st ->
+            st.copy(
+                depth = st.depth.copy(
+                    enabled = if (enabled) true else st.depth.enabled,
+                    textBehindPerson = enabled
+                ),
+                activePresetId = null
+            )
+        }
+    }
+
+    fun setHypnoBehindPerson(enabled: Boolean) {
+        _uiState.update { st ->
+            st.copy(
+                depth = st.depth.copy(
+                    enabled = if (enabled) true else st.depth.enabled,
+                    hypnoBehindPerson = enabled
+                ),
+                activePresetId = null
+            )
+        }
+    }
+
+    fun setBodyVfxType(type: BodyVfxType) {
+        _uiState.update { st ->
+            val defaultTint = when (type) {
+                BodyVfxType.NEON_HEART -> 0xFFFF4FD8.toInt()
+                BodyVfxType.BODY_OUTLINE -> 0xFF7EE8FA.toInt()
+                BodyVfxType.RADIAL_ENERGY -> 0xFF6BA8FF.toInt()
+                BodyVfxType.GLOW_WINGS -> 0xFFFFE08A.toInt()
+                BodyVfxType.HEART_AURA -> 0xFFFF6CA8.toInt()
+                BodyVfxType.NONE -> st.depth.vfxColorArgb
+            }
+            st.copy(
+                depth = st.depth.copy(
+                    enabled = if (type != BodyVfxType.NONE) true else st.depth.enabled,
+                    bodyVfx = type,
+                    vfxColorArgb = defaultTint
+                ),
+                activePresetId = null,
+                statusMessage = if (type != BodyVfxType.NONE) "Body VFX: ${type.label}" else null
+            )
+        }
+    }
+
+    fun setBodyVfxOpacity(opacity: Float) {
+        _uiState.update {
+            it.copy(
+                depth = it.depth.copy(vfxOpacity = opacity.coerceIn(10f, 100f)),
+                activePresetId = null
+            )
+        }
+    }
+
+    fun setBodyVfxSpeed(speed: Float) {
+        _uiState.update {
+            it.copy(
+                depth = it.depth.copy(vfxSpeed = speed.coerceIn(0.2f, 3.0f)),
+                activePresetId = null
+            )
+        }
+    }
+
+    fun setBodyVfxColor(colorArgb: Int) {
+        _uiState.update {
+            it.copy(
+                depth = it.depth.copy(vfxColorArgb = colorArgb),
+                activePresetId = null
+            )
+        }
+    }
+
+    fun setDepthMaskThreshold(threshold: Float) {
+        _uiState.update {
+            it.copy(
+                depth = it.depth.copy(maskThreshold = threshold.coerceIn(0.20f, 0.85f)),
+                activePresetId = null
+            )
+        }
+    }
+
+    fun setDepthEdgeSoftness(softness: Float) {
+        _uiState.update {
+            it.copy(
+                depth = it.depth.copy(edgeSoftness = softness.coerceIn(0.04f, 0.30f)),
+                activePresetId = null
+            )
+        }
     }
 
     // ---------- Meditative & Binaural Audio Studio ----------

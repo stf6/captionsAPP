@@ -357,6 +357,35 @@ data class HypnoOverlayConfig(
     val reverse: Boolean = false
 )
 
+enum class BodyVfxType(val label: String, val shaderId: Int) {
+    NONE("None", 0),
+    NEON_HEART("Neon Lightning Heart", 1),
+    BODY_OUTLINE("Luminous Silhouette", 2),
+    RADIAL_ENERGY("Radial Energy Pulse", 3),
+    GLOW_WINGS("Angel Glow Wings", 4),
+    HEART_AURA("Floating Heart Sparks", 5)
+}
+
+data class DepthMaskConfig(
+    val enabled: Boolean = false,
+    val textBehindPerson: Boolean = false,
+    val hypnoBehindPerson: Boolean = false,
+    val bodyVfx: BodyVfxType = BodyVfxType.NONE,
+    val vfxOpacity: Float = 86f,
+    val vfxSpeed: Float = 1.0f,
+    val vfxColorArgb: Int = 0xFFFF4FD8.toInt(),
+    val maskThreshold: Float = 0.52f,
+    val edgeSoftness: Float = 0.14f
+)
+
+fun isDepthMaskActive(depth: DepthMaskConfig): Boolean {
+    return depth.enabled && (
+        depth.textBehindPerson ||
+            depth.hypnoBehindPerson ||
+            depth.bodyVfx != BodyVfxType.NONE
+        )
+}
+
 enum class AmbientPreset(val label: String) {
     NONE("None (Silent)"),
     PAD_432("432Hz Pad"),
@@ -441,6 +470,7 @@ data class StylePreset(
     val style: CaptionStyle = CaptionStyle(),
     val focus: FocusPointConfig = FocusPointConfig(),
     val hypno: HypnoOverlayConfig = HypnoOverlayConfig(),
+    val depth: DepthMaskConfig = DepthMaskConfig(),
     val transitionType: TransitionType = TransitionType.NONE,
     val transitionDurationMs: Long = 180L,
     val ambientPreset: AmbientPreset = AmbientPreset.NONE,
@@ -494,6 +524,47 @@ val BUILTIN_STYLE_PRESETS: List<StylePreset> = listOf(
         transitionDurationMs = 180L,
         ambientPreset = AmbientPreset.PAD_432,
         ambientVolume = 45f,
+        ambientFadeEdges = true
+    ),
+    StylePreset(
+        id = "builtin_neon_heart_depth",
+        name = "Neon Heart Depth",
+        isBuiltIn = true,
+        accentColorArgb = 0xFFFF4FD8.toInt(),
+        splitMode = SplitMode.ONE,
+        textCase = TextCaseMode.UPPER,
+        style = CaptionStyle(
+            fontId = "system_sans",
+            isBold = true,
+            isItalic = false,
+            fontSizePx = 158f,
+            posXPercent = 50f,
+            posYPercent = 36f,
+            shadowStrength = 45f,
+            letterSpacingEm = 0.02f,
+            popAnim = true,
+            dimBackground = false,
+            designStyle = TextDesignStyle.NEON,
+            animationType = TextAnimationType.POP,
+            designIntensity = 80f
+        ),
+        focus = FocusPointConfig(enabled = false),
+        hypno = HypnoOverlayConfig(type = HypnoOverlayType.NONE),
+        depth = DepthMaskConfig(
+            enabled = true,
+            textBehindPerson = true,
+            hypnoBehindPerson = true,
+            bodyVfx = BodyVfxType.NEON_HEART,
+            vfxOpacity = 90f,
+            vfxSpeed = 1.0f,
+            vfxColorArgb = 0xFFFF4FD8.toInt(),
+            maskThreshold = 0.52f,
+            edgeSoftness = 0.14f
+        ),
+        transitionType = TransitionType.PINK_FLASH,
+        transitionDurationMs = 150L,
+        ambientPreset = AmbientPreset.NONE,
+        ambientVolume = 42f,
         ambientFadeEdges = true
     ),
     StylePreset(
@@ -805,6 +876,7 @@ data class EditorUiState(
     val style: CaptionStyle = CaptionStyle(),
     val focus: FocusPointConfig = FocusPointConfig(),
     val hypno: HypnoOverlayConfig = HypnoOverlayConfig(),
+    val depth: DepthMaskConfig = DepthMaskConfig(),
     val ambient: AmbientAudioConfig = AmbientAudioConfig(),
     val ambientPreviewUri: Uri? = null,
     val isAuditioningAudio: Boolean = false,

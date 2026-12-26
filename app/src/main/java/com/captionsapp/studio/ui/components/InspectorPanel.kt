@@ -62,6 +62,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.captionsapp.studio.model.AmbientPreset
+import com.captionsapp.studio.model.BodyVfxType
 import com.captionsapp.studio.model.COLOR_PINK_ARGB
 import com.captionsapp.studio.model.COLOR_WHITE_ARGB
 import com.captionsapp.studio.model.CaptionTimingMode
@@ -372,6 +373,154 @@ fun InspectorPanel(
                             value = state.style.designIntensity,
                             range = 15f..100f,
                             onValueChange = { viewModel.setTextDesignIntensity(it) }
+                        )
+                    }
+                }
+
+                // 2.5. Offline Person Depth Mask & Behind-Subject Body VFX
+                SectionCard(title = "Depth Mask & Body VFX (Offline AI)") {
+                    val d = state.depth
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                Text("Person Depth Mask", color = TextPrimary, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                                Box(
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(5.dp))
+                                        .background(MintBadge.copy(alpha = 0.14f))
+                                        .padding(horizontal = 5.dp, vertical = 1.dp)
+                                ) {
+                                    Text("Offline AI ✓", color = MintBadge, fontSize = 9.sp, fontWeight = FontWeight.Bold)
+                                }
+                            }
+                            Text(
+                                text = "Places text, hypno & energy VFX behind the person",
+                                color = TextMuted,
+                                fontSize = 10.sp
+                            )
+                        }
+                        Switch(
+                            checked = d.enabled,
+                            onCheckedChange = { viewModel.setDepthEnabled(it) },
+                            colors = SwitchDefaults.colors(checkedThumbColor = Color(0xFF130B12), checkedTrackColor = PinkAccent)
+                        )
+                    }
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        SelectablePill(
+                            label = "Text Behind Person",
+                            selected = d.enabled && d.textBehindPerson,
+                            onClick = { viewModel.setTextBehindPerson(!(d.enabled && d.textBehindPerson)) }
+                        )
+                        SelectablePill(
+                            label = "Hypno Behind Person",
+                            selected = d.enabled && d.hypnoBehindPerson,
+                            onClick = { viewModel.setHypnoBehindPerson(!(d.enabled && d.hypnoBehindPerson)) }
+                        )
+                    }
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text("Behind-Subject & Body Energy VFX", color = TextMuted, fontSize = 11.sp)
+                        if (d.bodyVfx != BodyVfxType.NONE) {
+                            CompactGhostButton("Clear VFX") { viewModel.setBodyVfxType(BodyVfxType.NONE) }
+                        }
+                    }
+
+                    val bodyCards = listOf(
+                        BodyVfxType.NEON_HEART,
+                        BodyVfxType.BODY_OUTLINE,
+                        BodyVfxType.RADIAL_ENERGY,
+                        BodyVfxType.GLOW_WINGS,
+                        BodyVfxType.HEART_AURA
+                    )
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        bodyCards.chunked(2).forEach { pair ->
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                pair.forEach { vfx ->
+                                    BodyVfxPreviewCard(
+                                        vfx = vfx,
+                                        selected = d.enabled && d.bodyVfx == vfx,
+                                        onClick = {
+                                            if (d.enabled && d.bodyVfx == vfx) {
+                                                viewModel.setBodyVfxType(BodyVfxType.NONE)
+                                            } else {
+                                                viewModel.setBodyVfxType(vfx)
+                                            }
+                                        },
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                }
+                                if (pair.size == 1) {
+                                    Spacer(Modifier.weight(1f))
+                                }
+                            }
+                        }
+                    }
+
+                    if (d.enabled && d.bodyVfx != BodyVfxType.NONE) {
+                        LabeledSlider(
+                            label = "VFX Intensity",
+                            valueText = "${d.vfxOpacity.roundToInt()}%",
+                            value = d.vfxOpacity,
+                            range = 10f..100f,
+                            onValueChange = { viewModel.setBodyVfxOpacity(it) }
+                        )
+
+                        LabeledSlider(
+                            label = "VFX Speed",
+                            valueText = "${"%.1f".format(d.vfxSpeed)}x",
+                            value = d.vfxSpeed,
+                            range = 0.2f..3.0f,
+                            onValueChange = { viewModel.setBodyVfxSpeed(it) }
+                        )
+
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(7.dp)
+                        ) {
+                            Text("VFX Color:", color = TextMuted, fontSize = 11.sp)
+                            listOf(
+                                0xFFFF4FD8.toInt(),
+                                0xFF7EE8FA.toInt(),
+                                0xFFFFE066.toInt(),
+                                0xFFB98BFF.toInt(),
+                                0xFFFF6B6B.toInt(),
+                                0xFF7FFFD4.toInt()
+                            ).forEach { argb ->
+                                ColorSwatchDot(
+                                    colorArgb = argb,
+                                    selected = d.vfxColorArgb == argb,
+                                    sizeDp = 20,
+                                    onClick = { viewModel.setBodyVfxColor(argb) }
+                                )
+                            }
+                        }
+                    }
+
+                    if (d.enabled) {
+                        LabeledSlider(
+                            label = "Cutout Edge Tightness",
+                            valueText = "${(d.maskThreshold * 100f).roundToInt()}%",
+                            value = d.maskThreshold,
+                            range = 0.20f..0.85f,
+                            onValueChange = { viewModel.setDepthMaskThreshold(it) }
                         )
                     }
                 }
@@ -1329,6 +1478,74 @@ private fun FilmoraTextTemplateCard(
 
         Text(
             text = template.label,
+            color = if (selected) Color.White else TextMuted,
+            fontSize = 10.sp,
+            fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis
+        )
+    }
+}
+
+
+@Composable
+private fun BodyVfxPreviewCard(
+    vfx: BodyVfxType,
+    selected: Boolean,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val (accent, badgeIcon, subtitle) = when (vfx) {
+        BodyVfxType.NEON_HEART -> Triple(Color(0xFFFF4FD8), "\uD83D\uDC97", "Electric Heart")
+        BodyVfxType.BODY_OUTLINE -> Triple(Color(0xFF7EE8FA), "\u26A1", "Body Outline")
+        BodyVfxType.RADIAL_ENERGY -> Triple(Color(0xFF6BA8FF), "\uD83D\uDCA5", "Energy Pulse")
+        BodyVfxType.GLOW_WINGS -> Triple(Color(0xFFFFE08A), "\u2728", "Light Wings")
+        BodyVfxType.HEART_AURA -> Triple(Color(0xFFFF7BAC), "\uD83D\uDC96", "Heart Sparks")
+        BodyVfxType.NONE -> Triple(PinkAccent, "", "")
+    }
+
+    Column(
+        modifier = modifier
+            .clip(RoundedCornerShape(10.dp))
+            .clickable { onClick() },
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(4.dp)
+    ) {
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(66.dp)
+                .clip(RoundedCornerShape(10.dp))
+                .background(
+                    Brush.radialGradient(
+                        colors = listOf(accent.copy(alpha = 0.34f), Color(0xFF12131B))
+                    )
+                )
+                .border(
+                    width = if (selected) 2.dp else 1.dp,
+                    color = if (selected) Color.White else BorderDark,
+                    shape = RoundedCornerShape(10.dp)
+                ),
+            contentAlignment = Alignment.Center
+        ) {
+            Column(
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(2.dp)
+            ) {
+                Text(badgeIcon, fontSize = 20.sp)
+                Text(
+                    text = subtitle,
+                    color = Color.White,
+                    fontSize = 11.sp,
+                    fontWeight = FontWeight.Bold,
+                    style = TextStyle(
+                        shadow = Shadow(color = accent, offset = Offset.Zero, blurRadius = 14f)
+                    )
+                )
+            }
+        }
+        Text(
+            text = vfx.label,
             color = if (selected) Color.White else TextMuted,
             fontSize = 10.sp,
             fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,

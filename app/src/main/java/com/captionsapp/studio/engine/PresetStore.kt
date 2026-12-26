@@ -2,6 +2,8 @@ package com.captionsapp.studio.engine
 
 import android.content.Context
 import com.captionsapp.studio.model.AmbientPreset
+import com.captionsapp.studio.model.BodyVfxType
+import com.captionsapp.studio.model.DepthMaskConfig
 import com.captionsapp.studio.model.COLOR_PINK_ARGB
 import com.captionsapp.studio.model.CaptionStyle
 import com.captionsapp.studio.model.FocusMode
@@ -127,6 +129,18 @@ object PresetStore {
             put("reverse", p.hypno.reverse)
         }
 
+        val depthObj = JSONObject().apply {
+            put("enabled", p.depth.enabled)
+            put("textBehindPerson", p.depth.textBehindPerson)
+            put("hypnoBehindPerson", p.depth.hypnoBehindPerson)
+            put("bodyVfx", p.depth.bodyVfx.name)
+            put("vfxOpacity", p.depth.vfxOpacity.toDouble())
+            put("vfxSpeed", p.depth.vfxSpeed.toDouble())
+            put("vfxColorArgb", p.depth.vfxColorArgb)
+            put("maskThreshold", p.depth.maskThreshold.toDouble())
+            put("edgeSoftness", p.depth.edgeSoftness.toDouble())
+        }
+
         return JSONObject().apply {
             put("id", p.id)
             put("name", p.name)
@@ -136,6 +150,7 @@ object PresetStore {
             put("style", styleObj)
             put("focus", focusObj)
             put("hypno", hypnoObj)
+            put("depth", depthObj)
             put("transitionType", p.transitionType.name)
             put("transitionDurationMs", p.transitionDurationMs)
             put("ambientPreset", p.ambientPreset.name)
@@ -197,6 +212,21 @@ object PresetStore {
             )
         } else HypnoOverlayConfig()
 
+        val d = obj.optJSONObject("depth")
+        val depthConfig = if (d != null) {
+            DepthMaskConfig(
+                enabled = d.optBoolean("enabled", false),
+                textBehindPerson = d.optBoolean("textBehindPerson", false),
+                hypnoBehindPerson = d.optBoolean("hypnoBehindPerson", false),
+                bodyVfx = safeEnum(d.optString("bodyVfx"), BodyVfxType.NONE),
+                vfxOpacity = d.optDouble("vfxOpacity", 86.0).toFloat().coerceIn(0f, 100f),
+                vfxSpeed = d.optDouble("vfxSpeed", 1.0).toFloat().coerceIn(0.2f, 3.0f),
+                vfxColorArgb = d.optInt("vfxColorArgb", 0xFFFF4FD8.toInt()),
+                maskThreshold = d.optDouble("maskThreshold", 0.52).toFloat().coerceIn(0.20f, 0.85f),
+                edgeSoftness = d.optDouble("edgeSoftness", 0.14).toFloat().coerceIn(0.04f, 0.30f)
+            )
+        } else DepthMaskConfig()
+
         val rawAmbient = safeEnum(obj.optString("ambientPreset"), AmbientPreset.NONE)
         val safeAmbient = if (rawAmbient == AmbientPreset.CUSTOM) AmbientPreset.NONE else rawAmbient
 
@@ -210,6 +240,7 @@ object PresetStore {
             style = captionStyle,
             focus = focusConfig,
             hypno = hypnoConfig,
+            depth = depthConfig,
             transitionType = safeEnum(obj.optString("transitionType"), TransitionType.NONE),
             transitionDurationMs = obj.optLong("transitionDurationMs", 180L).coerceIn(60L, 600L),
             ambientPreset = safeAmbient,

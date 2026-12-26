@@ -12,8 +12,8 @@ android {
         applicationId = "com.captionsapp.studio"
         minSdk = 26
         targetSdk = 35
-        versionCode = 11
-        versionName = "0.7.0-interactive-textfx"
+        versionCode = 12
+        versionName = "0.7.5-depth-bodyvfx"
     }
 
     buildTypes {
@@ -69,4 +69,7 @@ dependencies {
 
     // Offline on-device Whisper (whisper.cpp, arm64-v8a NEON, 16KB aligned, zero censoring)
     implementation("dev.ffmpegkit-maintained:whisper-android:1.0.0")
+
+    // Bundled 100% offline Person Depth Mask (ML Kit Selfie Segmentation)
+    implementation("com.google.mlkit:segmentation-selfie:16.0.0-beta6")
 }

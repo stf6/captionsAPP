@@ -45,6 +45,7 @@ import com.captionsapp.studio.model.buildTimeline
 import com.captionsapp.studio.model.computeCoverBaseScales
 import com.captionsapp.studio.model.findEntryAt
 import com.captionsapp.studio.model.findVoiceSegmentAt
+import com.captionsapp.studio.model.isDepthMaskActive
 import com.captionsapp.studio.model.resolveExportDimensions
 import com.google.common.collect.ImmutableList
 import kotlinx.coroutines.Dispatchers
@@ -342,11 +343,24 @@ object VideoExporter {
             if (voiceSequence != null) add(voiceSequence)
         }
 
+        val depthActive = isDepthMaskActive(state.depth)
         val compositionVideoEffects = buildList<Effect> {
-            if (state.hypno.type != HypnoOverlayType.NONE && state.hypno.opacity > 0.5f) {
-                add(HypnoGlEffect(state.hypno))
+            if (depthActive) {
+                add(
+                    DepthCompositeGlEffect(
+                        appContext = context.applicationContext,
+                        state = state,
+                        plan = plan,
+                        fontOption = fontOption,
+                        focusEmojiBitmap = focusEmojiBitmap
+                    )
+                )
+            } else {
+                if (state.hypno.type != HypnoOverlayType.NONE && state.hypno.opacity > 0.5f) {
+                    add(HypnoGlEffect(state.hypno))
+                }
+                add(OverlayEffect(ImmutableList.of(dynamicOverlay)))
             }
-            add(OverlayEffect(ImmutableList.of(dynamicOverlay)))
         }
 
         val composition = Composition.Builder(sequences)
