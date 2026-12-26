@@ -14,6 +14,7 @@ import com.captionsapp.studio.model.CaptionStyle
 import com.captionsapp.studio.model.FocusMode
 import com.captionsapp.studio.model.FocusPointConfig
 import com.captionsapp.studio.model.FontOption
+import com.captionsapp.studio.model.HypnoOverlayConfig
 import com.captionsapp.studio.model.StyledWord
 import com.captionsapp.studio.model.TransitionType
 import kotlin.math.max
@@ -22,7 +23,8 @@ import kotlin.math.pow
 import kotlin.math.roundToInt
 import kotlin.math.sin
 
-// Shared WYSIWYG Canvas renderer used by BOTH live Compose preview AND Media3 Transformer BitmapOverlay export.
+// Shared WYSIWYG Canvas renderer used by live Compose preview (with GPU AGSL Hypno overlay)
+// AND Media3 Transformer BitmapOverlay export (where Hypno runs directly via OpenGL HypnoGlEffect).
 object OverlayCanvasRenderer {
 
     private data class MeasuredWord(
@@ -49,7 +51,8 @@ object OverlayCanvasRenderer {
         focusEmojiBitmap: Bitmap?,
         transitionType: TransitionType,
         transitionDurationMs: Long,
-        globalTimeMs: Long
+        globalTimeMs: Long,
+        hypnoForPreview: HypnoOverlayConfig? = null
     ) {
         val w = width.toFloat()
         val h = height.toFloat()
@@ -63,7 +66,7 @@ object OverlayCanvasRenderer {
             canvas.drawRect(0f, 0f, w, h, dimPaint)
         }
 
-        // 2. Smooth clip boundary transition (Dip Black / White Glow Flash / Pink Glow Flash)
+        // 2. Smooth clip boundary transition
         if (active != null && transitionType != TransitionType.NONE && transitionDurationMs > 0L) {
             drawTransitionOverlay(
                 canvas = canvas,
@@ -77,9 +80,20 @@ object OverlayCanvasRenderer {
             )
         }
 
+        // 3. 60fps Hypno Overlay (in live preview via AGSL RuntimeShader; in export via HypnoGlEffect)
+        if (hypnoForPreview != null) {
+            HypnoOverlayRenderer.drawPreviewHypno(
+                canvas = canvas,
+                width = width,
+                height = height,
+                globalTimeSec = globalTimeMs / 1000f,
+                config = hypnoForPreview
+            )
+        }
+
         val scaleFactor = min(w, h) / 1080f
 
-        // 3. Center Focus Point (iOS Emoji, Glowing Dot, or Concentric Ring)
+        // 4. Center Focus Point (iOS Emoji, Glowing Dot, or Concentric Ring)
         if (focus.enabled) {
             drawCenterFocusPoint(
                 canvas = canvas,
@@ -92,7 +106,7 @@ object OverlayCanvasRenderer {
             )
         }
 
-        // 4. Styled Serif Captions (auto-positioned cleanly below Center Focus Point when enabled)
+        // 5. Styled Serif Captions (auto-positioned cleanly below Center Focus Point when enabled)
         val words = active?.entry?.words ?: previewWordsFallback
         val localTimeSec = (active?.localTimeMs ?: 500L) / 1000f
         if (words.isNotEmpty()) {

@@ -34,8 +34,10 @@ import androidx.media3.transformer.ExportResult
 import androidx.media3.transformer.ProgressHolder
 import androidx.media3.transformer.Transformer
 import androidx.media3.transformer.VideoEncoderSettings
+import com.captionsapp.studio.model.AmbientPreset
 import com.captionsapp.studio.model.EditorUiState
 import com.captionsapp.studio.model.FocusMode
+import com.captionsapp.studio.model.HypnoOverlayType
 import com.captionsapp.studio.model.TransitionType
 import com.captionsapp.studio.model.buildTimeline
 import com.captionsapp.studio.model.computeCoverBaseScales
@@ -84,15 +86,14 @@ object VideoExporter {
         override fun getMatrix(presentationTimeUs: Long): Matrix = matrix
     }
 
-    // Re-encodes a single problematic clip (VFR, broken edit-list, sparse keyframes, embedded thumbnail
-    // track, or open-GOP HEVC) into a clean constant-30fps H.264 MP4 with 0.5s keyframes.
+    // Hardware-normalizes a single clip to clean constant-30fps H.264 with 0.5s keyframes.
     suspend fun normalizeSingleClip(
         context: Context,
         sourceUri: Uri,
         onProgress: (Float) -> Unit
     ): File {
         val normDir = File(context.cacheDir, "normalized").apply { mkdirs() }
-        val outFile = File(normDir, "norm_${System.currentTimeMillis()}.mp4")
+        val outFile = File(normDir, "norm_${System.currentTimeMillis()}_${(Math.random() * 10000).toInt()}.mp4")
         if (outFile.exists()) outFile.delete()
 
         val mediaItem = MediaItem.fromUri(sourceUri)
@@ -130,6 +131,45 @@ object VideoExporter {
             EmojiCache.loadIosEmojiBitmap(context, state.focus.emoji)
         } else {
             null
+        }
+
+        // Prepare meditative synth WAV or custom ambient audio track if enabled
+        var tempAmbientWav: File? = null
+        val ambientSequence: EditedMediaItemSequence? = when (state.ambient.preset) {
+            AmbientPreset.NONE -> null
+            AmbientPreset.CUSTOM -> {
+                val customUri = state.ambient.customUri
+                if (customUri != null) {
+                    val vol = (state.ambient.volume / 100f).coerceIn(0.02f, 1.0f)
+                    val audioProc = AudioGainFadeProcessor(
+                        volumeLinear = vol,
+                        fadeEdges = state.ambient.fadeEdges,
+                        totalDurationMs = plan.totalDurationMs
+                    )
+                    val item = EditedMediaItem.Builder(MediaItem.fromUri(customUri))
+                        .setRemoveVideo(true)
+                        .setEffects(Effects(listOf(audioProc), emptyList()))
+                        .build()
+                    EditedMediaItemSequence(ImmutableList.of(item), /* isLooping= */ true)
+                } else {
+                    null
+                }
+            }
+            else -> {
+                onProgress(0.04f, "Synthesizing ${state.ambient.preset.label}…")
+                val wav = AmbientAudioSynth.generateExportWav(
+                    context = context,
+                    preset = state.ambient.preset,
+                    durationMs = plan.totalDurationMs,
+                    volumePercent = state.ambient.volume,
+                    fadeEdges = state.ambient.fadeEdges
+                )
+                tempAmbientWav = wav
+                val item = EditedMediaItem.Builder(MediaItem.fromUri(Uri.fromFile(wav)))
+                    .setRemoveVideo(true)
+                    .build()
+                EditedMediaItemSequence(ImmutableList.of(item), /* isLooping= */ true)
+            }
         }
 
         val (outW, outH) = state.aspectRatio.dimensionsForShortSide(state.exportConfig.shortSidePx)
@@ -184,7 +224,8 @@ object VideoExporter {
                     focusEmojiBitmap = focusEmojiBitmap,
                     transitionType = state.transitionType,
                     transitionDurationMs = state.transitionDurationMs,
-                    globalTimeMs = timeMs
+                    globalTimeMs = timeMs,
+                    hypnoForPreview = null // Rendered directly on GPU by HypnoGlEffect below!
                 )
 
                 return buffers[bufIdx]
@@ -220,11 +261,23 @@ object VideoExporter {
                 .build()
         }
 
-        val sequence = EditedMediaItemSequence(editedItems)
-        val overlayEffect = OverlayEffect(ImmutableList.of(dynamicOverlay))
-        val composition = Composition.Builder(listOf(sequence))
+        val videoSequence = EditedMediaItemSequence(editedItems)
+        val sequences = buildList {
+            add(videoSequence)
+            if (ambientSequence != null) add(ambientSequence)
+        }
+
+        // Order: GPU Hypno GLSL Shader -> Captions/Focus/Transitions BitmapOverlay
+        val compositionVideoEffects = buildList<Effect> {
+            if (state.hypno.type != HypnoOverlayType.NONE && state.hypno.opacity > 0.5f) {
+                add(HypnoGlEffect(state.hypno))
+            }
+            add(OverlayEffect(ImmutableList.of(dynamicOverlay)))
+        }
+
+        val composition = Composition.Builder(sequences)
             .setHdrMode(Composition.HDR_MODE_TONE_MAP_HDR_TO_SDR_USING_OPEN_GL)
-            .setEffects(Effects(emptyList(), listOf<Effect>(overlayEffect)))
+            .setEffects(Effects(emptyList(), compositionVideoEffects))
             .build()
 
         val targetBitrate = when {
@@ -241,7 +294,7 @@ object VideoExporter {
                 targetBitrate = targetBitrate,
                 iFrameIntervalSec = 1f,
                 onProgress = { pct ->
-                    val scaled = 0.05f + pct * 0.90f
+                    val scaled = 0.06f + pct * 0.89f
                     onProgress(scaled, "Hardware encoding MP4 (${(pct * 100).toInt()}%)…")
                 }
             )
@@ -254,6 +307,7 @@ object VideoExporter {
             if (!bmpA.isRecycled) bmpA.recycle()
             if (!bmpB.isRecycled) bmpB.recycle()
             if (tempFile.exists()) tempFile.delete()
+            if (tempAmbientWav != null && tempAmbientWav.exists()) tempAmbientWav.delete()
         }
     }
 

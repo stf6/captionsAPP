@@ -3,23 +3,25 @@ package com.captionsapp.studio.viewmodel
 import android.app.Application
 import android.content.Intent
 import android.graphics.Bitmap
-import android.graphics.Color
 import android.media.MediaExtractor
 import android.media.MediaFormat
 import android.media.MediaMetadataRetriever
 import android.net.Uri
-import android.os.Build
 import android.provider.OpenableColumns
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import com.captionsapp.studio.engine.AmbientAudioSynth
 import com.captionsapp.studio.engine.EmojiCache
 import com.captionsapp.studio.engine.FontManager
 import com.captionsapp.studio.engine.VideoExporter
+import com.captionsapp.studio.model.AmbientPreset
 import com.captionsapp.studio.model.AspectRatioOption
 import com.captionsapp.studio.model.COLOR_WHITE_ARGB
 import com.captionsapp.studio.model.EditorUiState
 import com.captionsapp.studio.model.ExportProgressState
 import com.captionsapp.studio.model.FocusMode
+import com.captionsapp.studio.model.HypnoBlendMode
+import com.captionsapp.studio.model.HypnoOverlayType
 import com.captionsapp.studio.model.PaintMode
 import com.captionsapp.studio.model.SplitMode
 import com.captionsapp.studio.model.TextCaseMode
@@ -32,6 +34,7 @@ import com.captionsapp.studio.model.parseCaptions
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -57,6 +60,9 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
     val seekRequestMs: StateFlow<Long?> = _seekRequestMs.asStateFlow()
 
     private var exportJob: Job? = null
+    private var bgOptimizerJob: Job? = null
+    private var isPreviewPlaying: Boolean = false
+    private val failedBgSources = mutableSetOf<String>()
 
     init {
         preloadFocusEmoji(_uiState.value.focus.emoji)
@@ -81,10 +87,22 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
         }
     }
 
-    // ---------- Multi-Clip Native Import + Stream & Frozen-Frame Diagnostics ----------
+    // Called by PreviewPanel so the silent background clip optimizer yields hardware codecs during active playback
+    fun setPreviewPlaying(playing: Boolean) {
+        isPreviewPlaying = playing
+        if (playing) {
+            pauseBackgroundOptimizer()
+        } else {
+            maybeStartBackgroundOptimizer()
+        }
+    }
+
+    // ---------- Option A: Instant Multi-Clip Import (~0.15s/clip) + Silent Background Optimizer ----------
     fun importVideos(uris: List<Uri>) {
         if (uris.isEmpty()) return
         if (_uiState.value.isImporting) return
+
+        pauseBackgroundOptimizer()
 
         viewModelScope.launch {
             _uiState.update { it.copy(isImporting = true, importStatus = "Importing 0 / ${uris.size}…") }
@@ -104,7 +122,7 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
                         } catch (_: Throwable) {
                         }
 
-                        val clip = probeClip(uri, isNormalized = false)
+                        val clip = probeClipFast(uri, isNormalized = false)
                         if (clip != null) {
                             newClips.add(clip)
                         } else {
@@ -128,15 +146,128 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
                     }
                 )
             }
+
+            maybeStartBackgroundOptimizer()
         }
     }
 
-    // One-tap hardware normalization for any clip that still pauses/stutters (VFR, sparse GOP,
-    // edit-list offset, embedded cover track, or open-GOP HEVC). Updates all duplicates too.
+    fun setAutoOptimizeClips(enabled: Boolean) {
+        _uiState.update { it.copy(autoOptimizeClips = enabled) }
+        if (enabled) {
+            failedBgSources.clear()
+            maybeStartBackgroundOptimizer()
+        } else {
+            pauseBackgroundOptimizer()
+            _uiState.update { it.copy(backgroundOptimizeStatus = "") }
+        }
+    }
+
+    private fun pauseBackgroundOptimizer() {
+        bgOptimizerJob?.cancel()
+        bgOptimizerJob = null
+    }
+
+    private fun maybeStartBackgroundOptimizer() {
+        val st = _uiState.value
+        if (!st.autoOptimizeClips || isPreviewPlaying || st.isImporting ||
+            st.normalizingClipId != null || st.exportState is ExportProgressState.Running
+        ) {
+            return
+        }
+        if (bgOptimizerJob?.isActive == true) return
+
+        val pendingSources = st.clips
+            .filter { !it.isNormalized && it.sourceKey !in failedBgSources }
+            .distinctBy { it.sourceKey }
+        if (pendingSources.isEmpty()) {
+            _uiState.update { it.copy(backgroundOptimizeStatus = "") }
+            return
+        }
+
+        bgOptimizerJob = viewModelScope.launch {
+            // Brief 400ms settle delay after import/pause before touching MediaCodec
+            delay(400L)
+            while (true) {
+                val cur = _uiState.value
+                if (!cur.autoOptimizeClips || isPreviewPlaying || cur.isImporting ||
+                    cur.normalizingClipId != null || cur.exportState is ExportProgressState.Running
+                ) {
+                    _uiState.update { it.copy(backgroundOptimizeStatus = "") }
+                    break
+                }
+
+                val uniqueAll = cur.clips.distinctBy { it.sourceKey }
+                val nextClip = uniqueAll.firstOrNull { !it.isNormalized && it.sourceKey !in failedBgSources }
+                if (nextClip == null) {
+                    _uiState.update { it.copy(backgroundOptimizeStatus = "") }
+                    break
+                }
+
+                val doneCount = uniqueAll.count { it.isNormalized }
+                val totalCount = uniqueAll.size
+                _uiState.update {
+                    it.copy(backgroundOptimizeStatus = "Smoothing ${doneCount + 1}/$totalCount…")
+                }
+
+                try {
+                    val cleanFile = VideoExporter.normalizeSingleClip(
+                        context = getApplication(),
+                        sourceUri = nextClip.uri,
+                        onProgress = { pct ->
+                            val p = (pct * 100).toInt()
+                            _uiState.update {
+                                it.copy(backgroundOptimizeStatus = "Smoothing ${doneCount + 1}/$totalCount ($p%)")
+                            }
+                        }
+                    )
+                    val cleanUri = Uri.fromFile(cleanFile)
+                    val cleanMeta = withContext(Dispatchers.IO) { probeClipFast(cleanUri, isNormalized = true) }
+                    if (cleanMeta != null) {
+                        applyNormalizedClipToSource(nextClip.sourceKey, cleanUri, cleanMeta)
+                    } else {
+                        failedBgSources.add(nextClip.sourceKey)
+                    }
+                } catch (e: CancellationException) {
+                    _uiState.update { it.copy(backgroundOptimizeStatus = "") }
+                    throw e
+                } catch (_: Throwable) {
+                    failedBgSources.add(nextClip.sourceKey)
+                }
+            }
+        }
+    }
+
+    private fun applyNormalizedClipToSource(sourceKey: String, cleanUri: Uri, cleanMeta: VideoClip) {
+        _uiState.update { st ->
+            val updated = st.clips.map { c ->
+                if (c.sourceKey != sourceKey) c
+                else {
+                    val newDur = cleanMeta.durationMs
+                    val effDur = effectiveTrim(c.copy(durationMs = newDur), st.globalTrimEnabled, st.globalTrimMs).trimDurationMs
+                    val maxStart = max(0L, newDur - effDur)
+                    c.copy(
+                        uri = cleanUri,
+                        durationMs = newDur,
+                        width = cleanMeta.width,
+                        height = cleanMeta.height,
+                        trimStartMs = c.trimStartMs.coerceIn(0L, maxStart),
+                        codecLabel = "30fps ✓",
+                        diagnosticNote = null,
+                        isNormalized = true
+                    )
+                }
+            }
+            st.copy(clips = updated)
+        }
+    }
+
+    // Manual 1-tap normalization for any specific clip
     fun normalizeClip(clipId: String) {
         val current = _uiState.value
         if (current.normalizingClipId != null) return
         val target = current.clips.firstOrNull { it.id == clipId } ?: return
+
+        pauseBackgroundOptimizer()
 
         viewModelScope.launch {
             _uiState.update { it.copy(normalizingClipId = clipId, normalizingProgress = 0.02f) }
@@ -149,33 +280,16 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
                     }
                 )
                 val cleanUri = Uri.fromFile(cleanFile)
-                val cleanMeta = withContext(Dispatchers.IO) { probeClip(cleanUri, isNormalized = true) }
+                val cleanMeta = withContext(Dispatchers.IO) { probeClipFast(cleanUri, isNormalized = true) }
                     ?: throw IllegalStateException("Could not read normalized clip")
 
-                _uiState.update { st ->
-                    val updated = st.clips.map { c ->
-                        if (c.sourceKey != target.sourceKey) c
-                        else {
-                            val newDur = cleanMeta.durationMs
-                            val effDur = effectiveTrim(c.copy(durationMs = newDur), st.globalTrimEnabled, st.globalTrimMs).trimDurationMs
-                            val maxStart = max(0L, newDur - effDur)
-                            c.copy(
-                                uri = cleanUri,
-                                durationMs = newDur,
-                                width = cleanMeta.width,
-                                height = cleanMeta.height,
-                                trimStartMs = c.trimStartMs.coerceIn(0L, maxStart),
-                                codecLabel = "H.264 30fps",
-                                diagnosticNote = null,
-                                isNormalized = true
-                            )
-                        }
-                    }
-                    st.copy(
-                        clips = updated,
+                failedBgSources.remove(target.sourceKey)
+                applyNormalizedClipToSource(target.sourceKey, cleanUri, cleanMeta)
+                _uiState.update {
+                    it.copy(
                         normalizingClipId = null,
                         normalizingProgress = 0f,
-                        statusMessage = "Fixed ${target.baseName} → clean 30fps H.264!"
+                        statusMessage = "Smoothed ${target.baseName} → clean 30fps H.264"
                     )
                 }
             } catch (err: Throwable) {
@@ -186,63 +300,26 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
                         statusMessage = "Could not normalize clip: ${err.localizedMessage ?: "error"}"
                     )
                 }
+            } finally {
+                maybeStartBackgroundOptimizer()
             }
         }
     }
 
-    private data class StreamAnalysis(
+    private data class FastStreamInfo(
         val usableDurationMs: Long,
         val safeStartMs: Long,
         val codecLabel: String,
         val diagnosticNote: String?
     )
 
-    private fun extractTinySample(retriever: MediaMetadataRetriever, timeUs: Long): Bitmap? {
-        return try {
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O_MR1) {
-                retriever.getScaledFrameAtTime(timeUs, MediaMetadataRetriever.OPTION_CLOSEST, 24, 24)
-            } else {
-                retriever.getFrameAtTime(timeUs, MediaMetadataRetriever.OPTION_CLOSEST)?.let { bmp ->
-                    val scaled = Bitmap.createScaledBitmap(bmp, 24, 24, false)
-                    if (scaled !== bmp) bmp.recycle()
-                    scaled
-                }
-            }
-        } catch (_: Throwable) {
-            null
-        }
-    }
-
-    private fun frameMeanAbsDiff(a: Bitmap, b: Bitmap): Float {
-        val w = min(a.width, b.width)
-        val h = min(a.height, b.height)
-        if (w <= 0 || h <= 0) return 999f
-        var diffSum = 0L
-        var count = 0
-        for (y in 0 until h) {
-            for (x in 0 until w) {
-                val pa = a.getPixel(x, y)
-                val pb = b.getPixel(x, y)
-                diffSum += abs(Color.red(pa) - Color.red(pb)) +
-                    abs(Color.green(pa) - Color.green(pb)) +
-                    abs(Color.blue(pa) - Color.blue(pb))
-                count += 3
-            }
-        }
-        return if (count == 0) 999f else diffSum.toFloat() / count.toFloat()
-    }
-
-    // Deep per-clip stream & visual freeze analysis:
-    // 1. Measures true video-track start PTS & end PTS via MediaExtractor (catches audio-longer-than-video
-    //    tails and delayed video starts that freeze in both ExoPlayer and Media3 Transformer).
-    // 2. Compares tiny 24x24 pixels at the opening & closing edges to catch baked-in frozen thumbnail frames.
-    private fun analyzeClipStream(
+    // Ultra-fast (~15ms) sorted-PTS stream analysis with ZERO frame decoding:
+    // Sorts PTS values in display order BEFORE checking gaps so normal B-frame videos never get false warnings!
+    private fun analyzeClipStreamFast(
         uri: Uri,
-        retriever: MediaMetadataRetriever,
         containerDurMs: Long,
-        targetTrimDurMs: Long,
-        skipVisualFreezeScan: Boolean
-    ): StreamAnalysis {
+        targetTrimDurMs: Long
+    ): FastStreamInfo {
         val notes = mutableListOf<String>()
         var codecLabel = ""
         var usableDurMs = containerDurMs
@@ -278,61 +355,64 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
             if (videoTrackIdx >= 0) {
                 extractor.selectTrack(videoTrackIdx)
 
-                data class SampleInfo(val ptsUs: Long, val sizeBytes: Long)
-                val opening = mutableListOf<SampleInfo>()
+                // Read first 24 frames and sort by display PTS (B-frame safe!)
+                val openingPts = mutableListOf<Long>()
                 repeat(24) {
                     val ts = extractor.sampleTime
                     if (ts < 0L) return@repeat
-                    opening.add(SampleInfo(ts, extractor.sampleSize))
+                    openingPts.add(ts)
                     if (!extractor.advance()) return@repeat
                 }
 
-                if (opening.isNotEmpty()) {
-                    val sorted = opening.sortedBy { it.ptsUs }
-                    val firstPtsMs = (sorted.first().ptsUs / 1000L).coerceAtLeast(0L)
-                    if (firstPtsMs in 45L..1200L) {
+                if (openingPts.isNotEmpty()) {
+                    openingPts.sort()
+                    val firstPtsMs = (openingPts.first() / 1000L).coerceAtLeast(0L)
+                    if (firstPtsMs in 50L..1200L) {
                         safeStartMs = max(safeStartMs, firstPtsMs)
-                        notes.add("Video track starts late (+${firstPtsMs}ms)")
+                        notes.add("Video starts late (+${firstPtsMs}ms)")
                     }
-                    for (i in 0 until min(6, sorted.lastIndex)) {
-                        val gapMs = (sorted[i + 1].ptsUs - sorted[i].ptsUs) / 1000L
-                        val nextMs = sorted[i + 1].ptsUs / 1000L
-                        if (gapMs > 85L && nextMs <= 1200L) {
+                    for (i in 0 until min(5, openingPts.lastIndex)) {
+                        val gapMs = (openingPts[i + 1] - openingPts[i]) / 1000L
+                        val nextMs = openingPts[i + 1] / 1000L
+                        if (gapMs > 120L && nextMs <= 1200L) {
                             safeStartMs = max(safeStartMs, nextMs)
-                            notes.add("Opening frame gap (${gapMs}ms)")
+                            notes.add("Opening gap (${gapMs}ms)")
                         }
                     }
                 }
 
-                // Seek near end of file to find the TRUE last video frame PTS
-                extractor.seekTo(max(0L, (containerDurMs - 1500L) * 1000L), MediaExtractor.SEEK_TO_PREVIOUS_SYNC)
-                var maxVideoPtsUs = -1L
-                var prevTailPtsUs = -1L
-                var maxTailGapMs = 0L
+                // Read tail frames and sort by display PTS before measuring real end & tail gaps!
+                extractor.seekTo(max(0L, (containerDurMs - 1400L) * 1000L), MediaExtractor.SEEK_TO_PREVIOUS_SYNC)
+                val tailPts = mutableListOf<Long>()
                 var steps = 0
-                while (steps < 600) {
+                while (steps < 400) {
                     val ts = extractor.sampleTime
                     if (ts < 0L) break
-                    if (ts > maxVideoPtsUs) maxVideoPtsUs = ts
-                    if (prevTailPtsUs >= 0L && ts > prevTailPtsUs) {
-                        val gap = (ts - prevTailPtsUs) / 1000L
-                        if (gap > maxTailGapMs) maxTailGapMs = gap
-                    }
-                    prevTailPtsUs = ts
+                    tailPts.add(ts)
                     if (!extractor.advance()) break
                     steps += 1
                 }
 
-                if (maxVideoPtsUs > 250_000L) {
-                    val trueVideoEndMs = (maxVideoPtsUs / 1000L) + 33L
-                    if (trueVideoEndMs < containerDurMs - 65L) {
-                        val diff = containerDurMs - trueVideoEndMs
-                        usableDurMs = max(250L, trueVideoEndMs)
-                        notes.add("Video ends ${diff}ms before audio/container (clamped)")
+                if (tailPts.isNotEmpty()) {
+                    tailPts.sort()
+                    val maxVideoPtsUs = tailPts.last()
+                    if (maxVideoPtsUs > 250_000L) {
+                        val trueVideoEndMs = (maxVideoPtsUs / 1000L) + 33L
+                        if (trueVideoEndMs < containerDurMs - 80L) {
+                            val diff = containerDurMs - trueVideoEndMs
+                            usableDurMs = max(250L, trueVideoEndMs)
+                            notes.add("Video ends ${diff}ms early (clamped)")
+                        }
                     }
-                }
-                if (maxTailGapMs > 120L) {
-                    notes.add("Ending frame gap (${maxTailGapMs}ms)")
+                    // Check true display-order tail gap (immune to B-frame reordering!)
+                    var maxRealTailGapMs = 0L
+                    for (i in 0 until tailPts.lastIndex) {
+                        val gapMs = (tailPts[i + 1] - tailPts[i]) / 1000L
+                        if (gapMs > maxRealTailGapMs) maxRealTailGapMs = gapMs
+                    }
+                    if (maxRealTailGapMs > 150L) {
+                        notes.add("Ending frame gap (${maxRealTailGapMs}ms)")
+                    }
                 }
             }
         } catch (_: Throwable) {
@@ -343,64 +423,16 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
             }
         }
 
-        // Visual pixel-diff check for baked-in frozen thumbnail frames at the start/end of source clip
-        if (!skipVisualFreezeScan && usableDurMs >= 900L) {
-            // Opening frozen-thumbnail scan (0ms..650ms)
-            val probeStartTimesMs = listOf(safeStartMs, safeStartMs + 180L, safeStartMs + 360L, safeStartMs + 560L)
-                .filter { it < usableDurMs - 250L }
-            val startFrames = probeStartTimesMs.map { t -> t to extractTinySample(retriever, t * 1000L) }
-            try {
-                val baseBmp = startFrames.firstOrNull()?.second
-                if (baseBmp != null) {
-                    var frozenUntilMs = safeStartMs
-                    for (i in 1 until startFrames.size) {
-                        val (tMs, bmp) = startFrames[i]
-                        if (bmp != null && frameMeanAbsDiff(baseBmp, bmp) < 2.8f) {
-                            frozenUntilMs = tMs
-                        } else {
-                            break
-                        }
-                    }
-                    if (frozenUntilMs > safeStartMs) {
-                        safeStartMs = frozenUntilMs + 50L
-                        notes.add("Skipped baked-in frozen intro (${frozenUntilMs}ms)")
-                    }
-                }
-            } finally {
-                startFrames.forEach { (_, bmp) -> bmp?.recycle() }
-            }
-
-            // Closing frozen-frame scan (last 450ms)
-            val tailA = extractTinySample(retriever, max(0L, usableDurMs - 40L) * 1000L)
-            val tailB = extractTinySample(retriever, max(0L, usableDurMs - 240L) * 1000L)
-            val tailC = extractTinySample(retriever, max(0L, usableDurMs - 440L) * 1000L)
-            try {
-                if (tailA != null && tailB != null && frameMeanAbsDiff(tailA, tailB) < 2.8f) {
-                    val trimBack = if (tailC != null && frameMeanAbsDiff(tailA, tailC) < 2.8f) 440L else 240L
-                    if (usableDurMs - trimBack >= 350L) {
-                        usableDurMs -= trimBack
-                        notes.add("Trimmed frozen outro (${trimBack}ms)")
-                    }
-                }
-            } finally {
-                tailA?.recycle()
-                tailB?.recycle()
-                tailC?.recycle()
-            }
-        }
-
         val maxStart = max(0L, usableDurMs - min(targetTrimDurMs, usableDurMs))
-        val clampedStart = safeStartMs.coerceIn(0L, maxStart)
-
-        return StreamAnalysis(
+        return FastStreamInfo(
             usableDurationMs = usableDurMs,
-            safeStartMs = clampedStart,
+            safeStartMs = safeStartMs.coerceIn(0L, maxStart),
             codecLabel = codecLabel,
             diagnosticNote = if (notes.isEmpty()) null else notes.joinToString(" • ")
         )
     }
 
-    private fun probeClip(uri: Uri, isNormalized: Boolean): VideoClip? {
+    private fun probeClipFast(uri: Uri, isNormalized: Boolean): VideoClip? {
         val appCtx = getApplication<Application>()
         val retriever = MediaMetadataRetriever()
         return try {
@@ -415,18 +447,12 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
             if (w <= 0 || h <= 0) return null
 
             val defaultDur = min(_uiState.value.globalTrimMs, containerDurMs)
-            val analysis = analyzeClipStream(
-                uri = uri,
-                retriever = retriever,
-                containerDurMs = containerDurMs,
-                targetTrimDurMs = defaultDur,
-                skipVisualFreezeScan = isNormalized
-            )
+            val info = analyzeClipStreamFast(uri, containerDurMs, defaultDur)
 
-            val usableDur = analysis.usableDurationMs
+            val usableDur = info.usableDurationMs
             val finalDefaultDur = min(_uiState.value.globalTrimMs, usableDur)
 
-            val sampleUs = max(analysis.safeStartMs * 1000L, min(300_000L, usableDur * 250L))
+            val sampleUs = max(info.safeStartMs * 1000L, min(300_000L, usableDur * 250L))
             val rawThumb = retriever.getFrameAtTime(sampleUs, MediaMetadataRetriever.OPTION_CLOSEST_SYNC)
                 ?: retriever.getFrameAtTime(0L)
             val thumb = rawThumb?.let { scaleDownThumb(it, 144) }
@@ -443,15 +469,15 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
                 durationMs = usableDur,
                 width = w,
                 height = h,
-                trimStartMs = analysis.safeStartMs,
+                trimStartMs = info.safeStartMs,
                 trimDurationMs = finalDefaultDur,
                 customDurationMs = null,
                 zoom = 1f,
                 panX = 0f,
                 panY = 0f,
                 thumbnail = thumb,
-                codecLabel = analysis.codecLabel,
-                diagnosticNote = analysis.diagnosticNote,
+                codecLabel = if (isNormalized) "30fps ✓" else info.codecLabel,
+                diagnosticNote = if (isNormalized) null else info.diagnosticNote,
                 isNormalized = isNormalized
             )
         } finally {
@@ -624,7 +650,15 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     fun clearAllClips() {
-        _uiState.update { it.copy(clips = emptyList(), statusMessage = "Cleared all clips") }
+        pauseBackgroundOptimizer()
+        failedBgSources.clear()
+        _uiState.update {
+            it.copy(
+                clips = emptyList(),
+                backgroundOptimizeStatus = "",
+                statusMessage = "Cleared all clips"
+            )
+        }
     }
 
     fun jumpToClipIndex(clipIndex: Int) {
@@ -985,6 +1019,121 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
         _uiState.update { it.copy(focus = it.focus.copy(glowColorArgb = colorArgb)) }
     }
 
+    // ---------- Phase 2A: 60fps GPU Hypno Overlays ----------
+    fun setHypnoType(type: HypnoOverlayType) {
+        _uiState.update { it.copy(hypno = it.hypno.copy(type = type)) }
+    }
+
+    fun setHypnoBlendMode(mode: HypnoBlendMode) {
+        _uiState.update { it.copy(hypno = it.hypno.copy(blendMode = mode)) }
+    }
+
+    fun setHypnoOpacity(opacity: Float) {
+        _uiState.update { it.copy(hypno = it.hypno.copy(opacity = opacity.coerceIn(0f, 100f))) }
+    }
+
+    fun setHypnoSpeed(speed: Float) {
+        _uiState.update { it.copy(hypno = it.hypno.copy(speed = speed.coerceIn(0.2f, 3.0f))) }
+    }
+
+    fun setHypnoDensity(density: Int) {
+        _uiState.update { it.copy(hypno = it.hypno.copy(density = density.coerceIn(2, 12))) }
+    }
+
+    fun setHypnoColor(colorArgb: Int) {
+        _uiState.update { it.copy(hypno = it.hypno.copy(colorArgb = colorArgb)) }
+    }
+
+    fun setHypnoReverse(reverse: Boolean) {
+        _uiState.update { it.copy(hypno = it.hypno.copy(reverse = reverse)) }
+    }
+
+    // ---------- Phase 2B: Meditative & Binaural Audio Studio ----------
+    fun setAmbientPreset(preset: AmbientPreset) {
+        _uiState.update { st ->
+            st.copy(
+                ambient = st.ambient.copy(preset = preset),
+                isAuditioningAudio = if (preset == AmbientPreset.NONE) false else st.isAuditioningAudio,
+                ambientPreviewUri = when (preset) {
+                    AmbientPreset.NONE -> null
+                    AmbientPreset.CUSTOM -> st.ambient.customUri
+                    else -> st.ambientPreviewUri
+                }
+            )
+        }
+
+        if (preset != AmbientPreset.NONE && preset != AmbientPreset.CUSTOM) {
+            viewModelScope.launch {
+                val wav = AmbientAudioSynth.getOrGeneratePreviewLoopWav(getApplication(), preset)
+                if (wav != null && _uiState.value.ambient.preset == preset) {
+                    _uiState.update { it.copy(ambientPreviewUri = Uri.fromFile(wav)) }
+                }
+            }
+        }
+    }
+
+    fun setAmbientVolume(volume: Float) {
+        _uiState.update { it.copy(ambient = it.ambient.copy(volume = volume.coerceIn(5f, 100f))) }
+    }
+
+    fun setAmbientFadeEdges(fade: Boolean) {
+        _uiState.update { it.copy(ambient = it.ambient.copy(fadeEdges = fade)) }
+    }
+
+    fun importCustomAudio(uri: Uri) {
+        try {
+            getApplication<Application>().contentResolver.takePersistableUriPermission(
+                uri,
+                Intent.FLAG_GRANT_READ_URI_PERMISSION
+            )
+        } catch (_: Throwable) {
+        }
+        val name = queryFileName(uri) ?: "Custom Audio"
+        _uiState.update { st ->
+            st.copy(
+                ambient = st.ambient.copy(
+                    preset = AmbientPreset.CUSTOM,
+                    customUri = uri,
+                    customDisplayName = name
+                ),
+                ambientPreviewUri = uri,
+                statusMessage = "Loaded audio: $name"
+            )
+        }
+    }
+
+    fun toggleAuditionAudio() {
+        val st = _uiState.value
+        if (st.isAuditioningAudio) {
+            _uiState.update { it.copy(isAuditioningAudio = false) }
+            return
+        }
+        if (st.ambient.preset == AmbientPreset.NONE) {
+            postStatus("Pick a meditative soundscape or upload audio first.")
+            return
+        }
+        if (st.ambient.preset == AmbientPreset.CUSTOM && st.ambient.customUri == null) {
+            postStatus("Upload a custom audio file first.")
+            return
+        }
+        if (st.ambientPreviewUri == null && st.ambient.preset != AmbientPreset.CUSTOM) {
+            viewModelScope.launch {
+                val wav = AmbientAudioSynth.getOrGeneratePreviewLoopWav(getApplication(), st.ambient.preset)
+                if (wav != null) {
+                    _uiState.update { it.copy(ambientPreviewUri = Uri.fromFile(wav), isAuditioningAudio = true) }
+                }
+            }
+        } else {
+            _uiState.update { it.copy(isAuditioningAudio = true) }
+        }
+    }
+
+    fun stopAuditionAudio() {
+        if (_uiState.value.isAuditioningAudio) {
+            _uiState.update { it.copy(isAuditioningAudio = false) }
+        }
+    }
+
     // ---------- Export Settings & Media3 Hardware MP4 Export ----------
     fun setExportQuality(shortSidePx: Int) {
         _uiState.update { it.copy(exportConfig = it.exportConfig.copy(shortSidePx = shortSidePx)) }
@@ -1002,12 +1151,20 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
         }
         if (current.exportState is ExportProgressState.Running) return
 
+        stopAuditionAudio()
+        pauseBackgroundOptimizer()
+
         exportJob = viewModelScope.launch {
-            _uiState.update { it.copy(exportState = ExportProgressState.Running(0.01f, "Starting hardware encoder…")) }
+            _uiState.update {
+                it.copy(
+                    backgroundOptimizeStatus = "",
+                    exportState = ExportProgressState.Running(0.01f, "Starting hardware encoder…")
+                )
+            }
             try {
                 val result = VideoExporter.exportToGallery(
                     context = getApplication(),
-                    state = current,
+                    state = _uiState.value,
                     onProgress = { pct, label ->
                         _uiState.update { it.copy(exportState = ExportProgressState.Running(pct, label)) }
                     }
@@ -1031,6 +1188,8 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
                         exportState = ExportProgressState.Error(err.localizedMessage ?: "Export failed")
                     )
                 }
+            } finally {
+                maybeStartBackgroundOptimizer()
             }
         }
     }
