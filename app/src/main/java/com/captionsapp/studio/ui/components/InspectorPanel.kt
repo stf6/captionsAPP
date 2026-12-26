@@ -39,12 +39,16 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.captionsapp.studio.model.AmbientPreset
 import com.captionsapp.studio.model.COLOR_PINK_ARGB
 import com.captionsapp.studio.model.COLOR_WHITE_ARGB
 import com.captionsapp.studio.model.EditorUiState
 import com.captionsapp.studio.model.FocusMode
+import com.captionsapp.studio.model.HypnoBlendMode
+import com.captionsapp.studio.model.HypnoOverlayType
 import com.captionsapp.studio.model.PaintMode
 import com.captionsapp.studio.model.SplitMode
 import com.captionsapp.studio.model.StyledWord
@@ -73,18 +77,18 @@ private val PALETTE_COLORS: List<Int> = listOf(
 )
 
 private val QUICK_EMOJIS: List<String> = listOf(
-    "\uD83C\uDF00", // 🌀
-    "\u2728",       // ✨
-    "\uD83D\uDC96", // 💖
-    "\uD83D\uDC97", // 💗
-    "\uD83C\uDF38", // 🌸
-    "\uD83D\uDC41\uFE0F", // 👁️
-    "\uD83D\uDD2E", // 🔮
-    "\uD83D\uDCAB", // 💫
-    "\uD83E\uDD8B", // 🦋
-    "\uD83C\uDF19", // 🌙
-    "\uD83D\uDC8E", // 💎
-    "\uD83E\uDEE7"  // 🫧
+    "\uD83C\uDF00",
+    "\u2728",
+    "\uD83D\uDC96",
+    "\uD83D\uDC97",
+    "\uD83C\uDF38",
+    "\uD83D\uDC41\uFE0F",
+    "\uD83D\uDD2E",
+    "\uD83D\uDCAB",
+    "\uD83E\uDD8B",
+    "\uD83C\uDF19",
+    "\uD83D\uDC8E",
+    "\uD83E\uDEE7"
 )
 
 @OptIn(ExperimentalLayoutApi::class)
@@ -95,6 +99,7 @@ fun InspectorPanel(
     segmentCount: Int,
     viewModel: EditorViewModel,
     onPickCustomFont: () -> Unit,
+    onPickCustomAudio: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     Surface(
@@ -109,14 +114,13 @@ fun InspectorPanel(
                 .padding(14.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
-            // Header
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Text(
-                    text = "2. CAPTIONS & FX",
+                    text = "2. CAPTIONS, FX & AUDIO",
                     color = TextPrimary,
                     fontSize = 13.sp,
                     fontWeight = FontWeight.Bold,
@@ -132,7 +136,7 @@ fun InspectorPanel(
                     .verticalScroll(rememberScrollState()),
                 verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
-                // 1. Caption Text Input
+                // 1. Caption Script
                 SectionCard(title = "Caption Script") {
                     OutlinedTextField(
                         value = state.captionText,
@@ -207,7 +211,6 @@ fun InspectorPanel(
                         }
                     }
 
-                    // Color swatches
                     FlowRow(
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                         verticalArrangement = Arrangement.spacedBy(8.dp)
@@ -222,7 +225,6 @@ fun InspectorPanel(
                         }
                     }
 
-                    // Word chips
                     if (words.isEmpty()) {
                         Text("Type or paste text above to style words.", color = TextMuted, fontSize = 11.sp)
                     } else {
@@ -264,7 +266,7 @@ fun InspectorPanel(
                     }
                 }
 
-                // 3. Center Focus Point (iOS Style Emoji / Dot / Ring)
+                // 3. Center Focus Point
                 SectionCard(title = "Center Focus Point (iOS Emoji)") {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
@@ -381,7 +383,148 @@ fun InspectorPanel(
                     }
                 }
 
-                // 4. Typography & Custom Fonts
+                // 4. Phase 2A: 60fps GPU Hypno Overlays
+                SectionCard(title = "Hypno Overlays (60fps GPU)") {
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        HypnoOverlayType.entries.forEach { hType ->
+                            SelectablePill(
+                                label = hType.label,
+                                selected = state.hypno.type == hType,
+                                onClick = { viewModel.setHypnoType(hType) }
+                            )
+                        }
+                    }
+
+                    if (state.hypno.type != HypnoOverlayType.NONE) {
+                        Text("Blend Mode", color = TextMuted, fontSize = 11.sp)
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            HypnoBlendMode.entries.forEach { bMode ->
+                                SelectablePill(
+                                    label = bMode.label,
+                                    selected = state.hypno.blendMode == bMode,
+                                    onClick = { viewModel.setHypnoBlendMode(bMode) }
+                                )
+                            }
+                        }
+
+                        LabeledSlider(
+                            label = "Opacity",
+                            valueText = "${state.hypno.opacity.roundToInt()}%",
+                            value = state.hypno.opacity,
+                            range = 0f..100f,
+                            onValueChange = { viewModel.setHypnoOpacity(it) }
+                        )
+
+                        LabeledSlider(
+                            label = "Motion Speed",
+                            valueText = "${"%.1f".format(state.hypno.speed)}x",
+                            value = state.hypno.speed,
+                            range = 0.2f..3.0f,
+                            onValueChange = { viewModel.setHypnoSpeed(it) }
+                        )
+
+                        LabeledSlider(
+                            label = "Arms / Density",
+                            valueText = "${state.hypno.density}",
+                            value = state.hypno.density.toFloat(),
+                            range = 2f..12f,
+                            onValueChange = { viewModel.setHypnoDensity(it.roundToInt()) }
+                        )
+
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                Text("Tint:", color = TextMuted, fontSize = 11.sp)
+                                PALETTE_COLORS.take(6).forEach { argb ->
+                                    ColorSwatchDot(
+                                        colorArgb = argb,
+                                        selected = state.hypno.colorArgb == argb,
+                                        sizeDp = 19,
+                                        onClick = { viewModel.setHypnoColor(argb) }
+                                    )
+                                }
+                            }
+                            InlineCheck("Reverse", state.hypno.reverse) { viewModel.setHypnoReverse(it) }
+                        }
+                    }
+                }
+
+                // 5. Phase 2B: Meditative & Binaural Audio Studio
+                SectionCard(title = "Meditative & Binaural Audio") {
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        AmbientPreset.entries.forEach { preset ->
+                            SelectablePill(
+                                label = preset.label,
+                                selected = state.ambient.preset == preset,
+                                onClick = {
+                                    if (preset == AmbientPreset.CUSTOM && state.ambient.customUri == null) {
+                                        onPickCustomAudio()
+                                    } else {
+                                        viewModel.setAmbientPreset(preset)
+                                    }
+                                }
+                            )
+                        }
+                    }
+
+                    if (state.ambient.preset != AmbientPreset.NONE) {
+                        LabeledSlider(
+                            label = "Audio Volume",
+                            valueText = "${state.ambient.volume.roundToInt()}%",
+                            value = state.ambient.volume,
+                            range = 5f..100f,
+                            onValueChange = { viewModel.setAmbientVolume(it) }
+                        )
+
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            InlineCheck("Smooth Fade In/Out", state.ambient.fadeEdges) {
+                                viewModel.setAmbientFadeEdges(it)
+                            }
+                            CompactSecondaryButton(
+                                text = if (state.isAuditioningAudio) "Stop Audio" else "Test Audio",
+                                onClick = { viewModel.toggleAuditionAudio() }
+                            )
+                        }
+                    }
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        CompactGhostButton("Upload MP3 / WAV", onClick = onPickCustomAudio)
+                        Spacer(Modifier.width(8.dp))
+                        Text(
+                            text = state.ambient.customDisplayName.ifBlank { "No custom file" },
+                            color = TextMuted,
+                            fontSize = 10.sp,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f)
+                        )
+                    }
+                }
+
+                // 6. Typography & Custom Fonts
                 SectionCard(title = "Typography & Fonts") {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
@@ -448,7 +591,7 @@ fun InspectorPanel(
                     )
                 }
 
-                // 5. Clip Transitions
+                // 7. Clip Transitions
                 SectionCard(title = "Clip Transitions") {
                     FlowRow(
                         horizontalArrangement = Arrangement.spacedBy(6.dp),

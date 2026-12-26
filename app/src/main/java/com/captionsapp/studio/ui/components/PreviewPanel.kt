@@ -71,7 +71,9 @@ import androidx.media3.exoplayer.trackselection.DefaultTrackSelector
 import androidx.media3.ui.PlayerView
 import com.captionsapp.studio.R
 import com.captionsapp.studio.engine.OverlayCanvasRenderer
+import com.captionsapp.studio.model.AmbientPreset
 import com.captionsapp.studio.model.EditorUiState
+import com.captionsapp.studio.model.HypnoOverlayType
 import com.captionsapp.studio.model.TimelineEntry
 import com.captionsapp.studio.model.TimelinePlan
 import com.captionsapp.studio.model.VideoClip
@@ -89,11 +91,7 @@ import kotlin.math.abs
 import kotlin.math.max
 import kotlin.math.roundToLong
 
-// Dual-ExoPlayer Pre-Roll Ping-Pong Preview Engine + Interactive Pinch-to-Zoom & Drag-to-Pan:
-// - Pre-rolls the hidden standby MediaCodec ~85ms before each cut so hardware video frames are
-//   already streaming when visibility flips (eliminates the split-second opening-frame pause).
-// - Uses RESIZE_MODE_FILL + graphicsLayer scaling so panning/zooming reveals the full uncropped
-//   source video identically to VideoExporter's ClipFramingEffect.
+// Dual-ExoPlayer Pre-Roll Ping-Pong Preview + Synced Meditative Audio Player + 60fps GPU Hypno + Pinch/Drag Framing
 @OptIn(UnstableApi::class)
 @Composable
 fun PreviewPanel(
@@ -103,6 +101,8 @@ fun PreviewPanel(
     seekRequestMs: Long?,
     onSeekRequestConsumed: () -> Unit,
     onActiveClipChanged: (String?) -> Unit,
+    onPlayingChanged: (Boolean) -> Unit,
+    onStopAuditionAudio: () -> Unit,
     onUpdateFraming: (clipId: String, zoom: Float, panX: Float, panY: Float) -> Unit,
     onFitFraming: (clipId: String) -> Unit,
     onResetFraming: (clipId: String) -> Unit,
@@ -113,6 +113,7 @@ fun PreviewPanel(
     val context = LocalContext.current
     var isPlaying by remember { mutableStateOf(false) }
     var currentTimeMs by remember { mutableLongStateOf(0L) }
+    var idleHypnoClockMs by remember { mutableLongStateOf(0L) }
     var isScrubbing by remember { mutableStateOf(false) }
     var activeSlot by remember { mutableIntStateOf(0) }
     var activeEntryIdx by remember { mutableIntStateOf(-1) }
@@ -146,13 +147,82 @@ fun PreviewPanel(
         )
     }
 
-    DisposableEffect(players) {
+    // Dedicated lightweight ExoPlayer for meditative soundscapes / custom background audio
+    val ambientPlayer = remember(context) {
+        ExoPlayer.Builder(context).build().apply {
+            repeatMode = Player.REPEAT_MODE_ALL
+            playWhenReady = false
+        }
+    }
+
+    DisposableEffect(players, ambientPlayer) {
         onDispose {
+            onPlayingChanged(false)
             players.forEach { p ->
                 try {
                     p.release()
                 } catch (_: Throwable) {
                 }
+            }
+            try {
+                ambientPlayer.release()
+            } catch (_: Throwable) {
+            }
+        }
+    }
+
+    LaunchedEffect(isPlaying) {
+        onPlayingChanged(isPlaying)
+    }
+
+    // Load / update Ambient Audio track whenever selected soundscape or custom file changes
+    LaunchedEffect(state.ambientPreviewUri, state.ambient.preset) {
+        val uri = state.ambientPreviewUri
+        if (state.ambient.preset == AmbientPreset.NONE || uri == null) {
+            ambientPlayer.pause()
+            ambientPlayer.clearMediaItems()
+        } else {
+            ambientPlayer.setMediaItem(MediaItem.fromUri(uri))
+            ambientPlayer.prepare()
+            ambientPlayer.volume = (state.ambient.volume / 100f).coerceIn(0f, 1f)
+            if (isPlaying || state.isAuditioningAudio) {
+                ambientPlayer.play()
+            }
+        }
+    }
+
+    // Live volume update for Ambient Audio
+    LaunchedEffect(state.ambient.volume) {
+        ambientPlayer.volume = (state.ambient.volume / 100f).coerceIn(0f, 1f)
+    }
+
+    // Sync Ambient Audio playback with either Preview Play OR Test Audio Audition
+    LaunchedEffect(isPlaying, state.isAuditioningAudio, state.ambient.preset, state.ambientPreviewUri) {
+        val shouldPlayAmbient =
+            (isPlaying || state.isAuditioningAudio) &&
+                state.ambient.preset != AmbientPreset.NONE &&
+                state.ambientPreviewUri != null
+
+        if (shouldPlayAmbient) {
+            ambientPlayer.volume = (state.ambient.volume / 100f).coerceIn(0f, 1f)
+            if (!ambientPlayer.isPlaying) {
+                ambientPlayer.playWhenReady = true
+                ambientPlayer.play()
+            }
+        } else {
+            ambientPlayer.pause()
+        }
+    }
+
+    // Gentle live animation loop when paused with an active Hypno Overlay so users can tweak Speed/Density live!
+    LaunchedEffect(isPlaying, state.hypno.type) {
+        if (!isPlaying && state.hypno.type != HypnoOverlayType.NONE) {
+            var lastTick = System.currentTimeMillis()
+            while (!isPlaying && state.hypno.type != HypnoOverlayType.NONE) {
+                val now = System.currentTimeMillis()
+                idleHypnoClockMs += (now - lastTick).coerceIn(0L, 60L)
+                lastTick = now
+                delay(16L)
             }
         }
     }
@@ -226,7 +296,6 @@ fun PreviewPanel(
         cueStandbyFor(entry.entryIndex, plan)
     }
 
-    // Only rebuild ExoPlayer playlist when URI / trimStart / duration / order change — NOT when panning/zooming!
     val playlistSignature = remember(plan.entries) {
         plan.entries.joinToString(";") { "${it.clip.uri}|${it.clipStartMs}|${it.durationMs}" }
     }
@@ -282,7 +351,6 @@ fun PreviewPanel(
                 continue
             }
 
-            // Stagger standby prepare slightly after a cut so the newly active clip gets full GPU bandwidth
             if (pendingCueAfterCutMs > 0L && System.currentTimeMillis() >= pendingCueAfterCutMs) {
                 pendingCueAfterCutMs = 0L
                 cueStandbyFor(curEntry.entryIndex, plan)
@@ -294,7 +362,6 @@ fun PreviewPanel(
             val localPos = activeP.currentPosition.coerceAtLeast(0L)
             val remainingMs = curEntry.durationMs - localPos
 
-            // Pre-roll hidden standby decoder ~85ms early so its MediaCodec is ALREADY streaming frames at the cut!
             val nextIdx = (curEntry.entryIndex + 1) % plan.entries.size
             if (!standbyPreRolled &&
                 standbyEntryIdx == nextIdx &&
@@ -326,7 +393,6 @@ fun PreviewPanel(
 
                     activeP.volume = 0f
                     activeP.pause()
-                    // Queue next standby prepare 60ms later (or immediately for ultra-short clips)
                     if (nextEntry.durationMs > 450L) {
                         standbyEntryIdx = -1
                         pendingCueAfterCutMs = System.currentTimeMillis() + 60L
@@ -360,7 +426,6 @@ fun PreviewPanel(
         plan.segments.firstOrNull()?.words ?: emptyList()
     }
 
-    // Slot-specific clips so BOTH visible & pre-rolled standby slots render with their exact zoom/pan framing
     val slot0Clip = if (activeSlot == 0) activeClip else standbyClip
     val slot1Clip = if (activeSlot == 1) activeClip else standbyClip
 
@@ -368,6 +433,8 @@ fun PreviewPanel(
     val latestFrameW by rememberUpdatedState(frameWidthPx)
     val latestFrameH by rememberUpdatedState(frameHeightPx)
     val latestOnUpdateFraming by rememberUpdatedState(onUpdateFraming)
+
+    val overlayTimeMs = if (isPlaying) currentTimeMs else currentTimeMs + idleHypnoClockMs
 
     Surface(
         modifier = modifier,
@@ -400,7 +467,7 @@ fun PreviewPanel(
                 }
             }
 
-            // Stage (Pinch to zoom, drag to pan the active video clip inside the frame!)
+            // Stage
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -453,7 +520,6 @@ fun PreviewPanel(
                             ratio
                         )
 
-                        // Slot 0 TextureView Player
                         AndroidView(
                             factory = { ctx ->
                                 (LayoutInflater.from(ctx).inflate(R.layout.view_texture_player, null) as PlayerView).apply {
@@ -476,7 +542,6 @@ fun PreviewPanel(
                                 }
                         )
 
-                        // Slot 1 TextureView Player (Pre-rolled Standby)
                         AndroidView(
                             factory = { ctx ->
                                 (LayoutInflater.from(ctx).inflate(R.layout.view_texture_player, null) as PlayerView).apply {
@@ -510,7 +575,7 @@ fun PreviewPanel(
                         )
                     }
 
-                    // WYSIWYG Canvas Overlay (Transitions + Center Focus Point + Styled Captions)
+                    // WYSIWYG Overlay (GPU Hypno Shader + Transitions + Center Focus Point + Styled Captions)
                     Canvas(
                         modifier = Modifier
                             .fillMaxSize()
@@ -529,13 +594,14 @@ fun PreviewPanel(
                             focusEmojiBitmap = focusEmojiBitmap,
                             transitionType = state.transitionType,
                             transitionDurationMs = state.transitionDurationMs,
-                            globalTimeMs = currentTimeMs
+                            globalTimeMs = overlayTimeMs,
+                            hypnoForPreview = state.hypno
                         )
                     }
                 }
             }
 
-            // Interactive Framing Bar (Pinch/drag directly on preview, or tap buttons for quick zoom/fit/reset)
+            // Interactive Framing Bar
             if (activeClip != null) {
                 val isModified =
                     abs(activeClip.zoom - 1f) > 0.02f || abs(activeClip.panX) > 0.01f || abs(activeClip.panY) > 0.01f
@@ -584,6 +650,7 @@ fun PreviewPanel(
                             players[0].pause()
                             players[1].pause()
                         } else {
+                            onStopAuditionAudio()
                             if (currentTimeMs >= plan.totalDurationMs - 30L) {
                                 jumpToGlobalTime(0L, keepPlaying = true)
                             }

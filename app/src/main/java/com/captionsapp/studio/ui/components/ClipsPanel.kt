@@ -96,6 +96,7 @@ import kotlin.math.min
 import kotlin.math.roundToLong
 
 private val WarnAmber = Color(0xFFFFB347)
+private val MintOk = Color(0xFF7FFFD4)
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -172,7 +173,7 @@ fun ClipsPanel(
                 )
             }
 
-            // Global Auto-Trim Card
+            // Global Auto-Trim + Silent Auto-Smooth Card
             Surface(
                 color = PanelAlt,
                 shape = RoundedCornerShape(10.dp),
@@ -238,6 +239,58 @@ fun ClipsPanel(
                             Text("Auto-loop to captions", color = TextMuted, fontSize = 11.sp)
                         }
                         CompactGhostButton("Reset Trims") { viewModel.resetAllClipsToGlobalTrim() }
+                    }
+
+                    // Silent Background Clip Optimizer toggle + live status pill
+                    val allSmooth = state.clips.isNotEmpty() && state.clips.all { it.isNormalized }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Checkbox(
+                                checked = state.autoOptimizeClips,
+                                onCheckedChange = { viewModel.setAutoOptimizeClips(it) },
+                                colors = CheckboxDefaults.colors(checkedColor = PinkAccent),
+                                modifier = Modifier.size(20.dp)
+                            )
+                            Spacer(Modifier.width(6.dp))
+                            Text("Auto-smooth clips (bg)", color = TextMuted, fontSize = 11.sp)
+                        }
+
+                        when {
+                            state.backgroundOptimizeStatus.isNotBlank() -> {
+                                Box(
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(6.dp))
+                                        .background(PinkAccent.copy(alpha = 0.16f))
+                                        .padding(horizontal = 6.dp, vertical = 2.dp)
+                                ) {
+                                    Text(
+                                        text = state.backgroundOptimizeStatus,
+                                        color = PinkAccent,
+                                        fontSize = 10.sp,
+                                        fontWeight = FontWeight.SemiBold
+                                    )
+                                }
+                            }
+                            allSmooth -> {
+                                Box(
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(6.dp))
+                                        .background(MintOk.copy(alpha = 0.14f))
+                                        .padding(horizontal = 6.dp, vertical = 2.dp)
+                                ) {
+                                    Text(
+                                        text = "All smooth ✓",
+                                        color = MintOk,
+                                        fontSize = 10.sp,
+                                        fontWeight = FontWeight.SemiBold
+                                    )
+                                }
+                            }
+                        }
                     }
                 }
             }
@@ -438,14 +491,14 @@ private fun ClipInspectFixDialog(
                     }
                 } else if (clip.isNormalized) {
                     Text(
-                        text = "This clip is normalized to clean constant-30fps H.264.",
-                        color = Color(0xFF7FFFD4),
+                        text = "This clip is smoothed to clean constant-30fps H.264.",
+                        color = MintOk,
                         fontSize = 11.sp
                     )
                 }
 
                 Text(
-                    text = "If this specific clip pauses at the start or end of a cut, tap Fix Jitter below to re-encode just this clip to clean 30fps H.264 with 0.5s keyframes.",
+                    text = "Tap Fix Jitter below to immediately re-encode just this clip to clean 30fps H.264 with 0.5s keyframes.",
                     color = TextMuted,
                     fontSize = 11.sp
                 )
@@ -642,7 +695,6 @@ private fun ClipCardItem(
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                // Drag-to-Reorder Handle
                 Box(
                     modifier = Modifier
                         .size(width = 22.dp, height = 50.dp)
@@ -669,7 +721,6 @@ private fun ClipCardItem(
                     )
                 }
 
-                // Thumbnail
                 Box(
                     modifier = Modifier
                         .size(width = 40.dp, height = 52.dp)
@@ -749,7 +800,7 @@ private fun ClipCardItem(
                             ) {
                                 Text(
                                     text = clip.codecLabel,
-                                    color = if (clip.isNormalized) Color(0xFF7FFFD4) else TextMuted,
+                                    color = if (clip.isNormalized) MintOk else TextMuted,
                                     fontSize = 9.sp,
                                     fontWeight = FontWeight.SemiBold
                                 )
@@ -772,7 +823,6 @@ private fun ClipCardItem(
                         }
                     }
 
-                    // Action buttons row (includes Fix Jitter / Inspect wrench button)
                     Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                         MiniIconAction(Icons.Default.ArrowUpward, enabled = index > 0, onClick = onMoveUp)
                         MiniIconAction(Icons.Default.ArrowDownward, enabled = index < totalClips - 1, onClick = onMoveDown)
@@ -788,7 +838,6 @@ private fun ClipCardItem(
                 }
             }
 
-            // Draggable Trim Window Slider
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween
@@ -813,7 +862,6 @@ private fun ClipCardItem(
                 onTrimStartChange = onTrimStartChange
             )
 
-            // Always-visible Individual Clip Length control
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,

@@ -112,6 +112,12 @@ fun EditorScreen(viewModel: EditorViewModel = viewModel()) {
         if (uri != null) viewModel.importCustomFont(uri)
     }
 
+    val audioPickerLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        if (uri != null) viewModel.importCustomAudio(uri)
+    }
+
     LaunchedEffect(state.statusMessage) {
         val msg = state.statusMessage ?: return@LaunchedEffect
         snackbarHostState.showSnackbar(msg)
@@ -166,6 +172,8 @@ fun EditorScreen(viewModel: EditorViewModel = viewModel()) {
                         seekRequestMs = seekRequestMs,
                         onSeekRequestConsumed = { viewModel.consumeSeekRequest() },
                         onActiveClipChanged = { activeClipId = it },
+                        onPlayingChanged = { viewModel.setPreviewPlaying(it) },
+                        onStopAuditionAudio = { viewModel.stopAuditionAudio() },
                         onUpdateFraming = { id, z, px, py -> viewModel.updateClipFraming(id, z, px, py) },
                         onFitFraming = { id -> viewModel.fitClipInFrame(id) },
                         onResetFraming = { id -> viewModel.resetClipFraming(id) },
@@ -182,8 +190,9 @@ fun EditorScreen(viewModel: EditorViewModel = viewModel()) {
                         segmentCount = timelinePlan.segments.size,
                         viewModel = viewModel,
                         onPickCustomFont = { fontPickerLauncher.launch(arrayOf("*/*")) },
+                        onPickCustomAudio = { audioPickerLauncher.launch(arrayOf("audio/*")) },
                         modifier = Modifier
-                            .width(340.dp)
+                            .width(348.dp)
                             .fillMaxHeight()
                     )
                 }
@@ -200,6 +209,8 @@ fun EditorScreen(viewModel: EditorViewModel = viewModel()) {
                         seekRequestMs = seekRequestMs,
                         onSeekRequestConsumed = { viewModel.consumeSeekRequest() },
                         onActiveClipChanged = { activeClipId = it },
+                        onPlayingChanged = { viewModel.setPreviewPlaying(it) },
+                        onStopAuditionAudio = { viewModel.stopAuditionAudio() },
                         onUpdateFraming = { id, z, px, py -> viewModel.updateClipFraming(id, z, px, py) },
                         onFitFraming = { id -> viewModel.fitClipInFrame(id) },
                         onResetFraming = { id -> viewModel.resetClipFraming(id) },
@@ -230,7 +241,7 @@ fun EditorScreen(viewModel: EditorViewModel = viewModel()) {
                         Tab(
                             selected = selectedTab == 1,
                             onClick = { selectedTab = 1 },
-                            text = { Text("Captions & FX", fontSize = 12.sp) }
+                            text = { Text("Captions, FX & Audio", fontSize = 12.sp) }
                         )
                     }
 
@@ -252,6 +263,7 @@ fun EditorScreen(viewModel: EditorViewModel = viewModel()) {
                             segmentCount = timelinePlan.segments.size,
                             viewModel = viewModel,
                             onPickCustomFont = { fontPickerLauncher.launch(arrayOf("*/*")) },
+                            onPickCustomAudio = { audioPickerLauncher.launch(arrayOf("audio/*")) },
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .weight(0.55f)
