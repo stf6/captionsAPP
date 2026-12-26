@@ -9,6 +9,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -29,6 +30,7 @@ import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CheckboxDefaults
 import androidx.compose.material3.Icon
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Slider
@@ -56,6 +58,7 @@ import androidx.compose.ui.unit.sp
 import com.captionsapp.studio.model.AmbientPreset
 import com.captionsapp.studio.model.COLOR_PINK_ARGB
 import com.captionsapp.studio.model.COLOR_WHITE_ARGB
+import com.captionsapp.studio.model.CaptionTimingMode
 import com.captionsapp.studio.model.EditorUiState
 import com.captionsapp.studio.model.FocusMode
 import com.captionsapp.studio.model.HypnoBlendMode
@@ -76,6 +79,8 @@ import com.captionsapp.studio.ui.theme.TextPrimary
 import com.captionsapp.studio.viewmodel.EditorViewModel
 import kotlin.math.roundToInt
 import kotlin.math.roundToLong
+
+private val MintBadge = Color(0xFF7FFFD4)
 
 private val PALETTE_COLORS: List<Int> = listOf(
     COLOR_WHITE_ARGB,
@@ -112,6 +117,8 @@ fun InspectorPanel(
     viewModel: EditorViewModel,
     onPickCustomFont: () -> Unit,
     onPickCustomAudio: () -> Unit,
+    onPickVoiceAudio: () -> Unit,
+    onPickVoiceVideo: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     var showSavePresetDialog by remember { mutableStateOf(false) }
@@ -150,7 +157,7 @@ fun InspectorPanel(
                     .verticalScroll(rememberScrollState()),
                 verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
-                // 0. Phase 3A: 1-Tap Saved Style Presets (auto-restores last active style on launch)
+                // 0. Phase 3A: 1-Tap Saved Style Presets
                 SectionCard(title = "Style Presets (1-Tap Looks)") {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
@@ -208,7 +215,7 @@ fun InspectorPanel(
                         fontSize = 10.sp
                     )
 
-                    Text("Words per clip", color = TextMuted, fontSize = 11.sp)
+                    Text("Words per caption", color = TextMuted, fontSize = 11.sp)
                     FlowRow(
                         horizontalArrangement = Arrangement.spacedBy(6.dp),
                         verticalArrangement = Arrangement.spacedBy(6.dp)
@@ -234,7 +241,211 @@ fun InspectorPanel(
                     }
                 }
 
-                // 2. Per-Word Color Styling
+                // 2. Phase 3B: Offline English Voice-to-Caption AI (Separate Audio OR Video Audio)
+                SectionCard(title = "Voice-to-Caption AI (Offline EN)") {
+                    val v = state.voice
+                    val busy = v.isDownloadingModel || v.isTranscribing
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        if (v.modelReady) {
+                            Box(
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(6.dp))
+                                    .background(MintBadge.copy(alpha = 0.14f))
+                                    .padding(horizontal = 7.dp, vertical = 3.dp)
+                            ) {
+                                Text("Offline EN AI ✓", color = MintBadge, fontSize = 10.sp, fontWeight = FontWeight.Bold)
+                            }
+                        } else {
+                            CompactSecondaryButton(
+                                text = "Download AI (~40 MB)",
+                                enabled = !busy,
+                                onClick = { viewModel.downloadOfflineVoiceModel() }
+                            )
+                        }
+
+                        if (v.sourceUri != null && !busy) {
+                            CompactGhostButton("Clear Voice") { viewModel.clearVoiceSource() }
+                        }
+                    }
+
+                    // Pick separate audio OR pick audio from any video file
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        CompactSecondaryButton(
+                            text = "Import Audio Clip",
+                            enabled = !busy,
+                            onClick = onPickVoiceAudio
+                        )
+                        CompactSecondaryButton(
+                            text = "Pick Video Audio",
+                            enabled = !busy,
+                            onClick = onPickVoiceVideo
+                        )
+                    }
+
+                    // 1-tap audio extraction from any already-imported timeline clip
+                    if (state.clips.isNotEmpty()) {
+                        val uniqueClips = remember(state.clips) { state.clips.distinctBy { it.sourceKey } }
+                        Text("Or use audio from an imported clip:", color = TextMuted, fontSize = 10.sp)
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(5.dp),
+                            verticalArrangement = Arrangement.spacedBy(5.dp)
+                        ) {
+                            uniqueClips.take(8).forEachIndexed { idx, clip ->
+                                val selected = v.sourceClipId == clip.id || (v.sourceUri == clip.uri && v.sourceIsVideo)
+                                SelectablePill(
+                                    label = "#${idx + 1} ${clip.baseName.take(14)}",
+                                    selected = selected,
+                                    onClick = { if (!busy) viewModel.pickVoiceFromImportedClip(clip.id) }
+                                )
+                            }
+                        }
+                    }
+
+                    // Selected voice source badge
+                    if (v.sourceUri != null) {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(8.dp))
+                                .background(BgDark)
+                                .border(1.dp, BorderDark, RoundedCornerShape(8.dp))
+                                .padding(horizontal = 9.dp, vertical = 6.dp)
+                        ) {
+                            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                Text(
+                                    text = "${if (v.sourceIsVideo) "Video audio:" else "Audio clip:"} ${v.sourceDisplayName}",
+                                    color = TextPrimary,
+                                    fontSize = 11.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                Text(
+                                    text = "Length: ${"%.1f".format(v.sourceDurationMs / 1000f)}s" +
+                                        if (v.timedWords.isNotEmpty()) " • ${v.timedWords.size} timed words" else "",
+                                    color = TextMuted,
+                                    fontSize = 10.sp
+                                )
+                            }
+                        }
+                    }
+
+                    // Download / Transcribe progress or primary Transcribe button
+                    if (busy) {
+                        Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(
+                                    text = v.statusText.ifBlank { "Working…" },
+                                    color = PinkAccent,
+                                    fontSize = 11.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    modifier = Modifier.weight(1f)
+                                )
+                                CompactGhostButton("Cancel") { viewModel.cancelVoiceWork() }
+                            }
+                            LinearProgressIndicator(
+                                progress = { v.progress.coerceIn(0f, 1f) },
+                                color = PinkAccent,
+                                trackColor = BgDark,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(6.dp)
+                                    .clip(RoundedCornerShape(999.dp))
+                            )
+                        }
+                    } else if (v.sourceUri != null) {
+                        Button(
+                            onClick = { viewModel.transcribeSelectedVoice() },
+                            shape = RoundedCornerShape(8.dp),
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = PinkAccent,
+                                contentColor = Color(0xFF130B12)
+                            ),
+                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 7.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(36.dp)
+                        ) {
+                            Text(
+                                text = if (v.modelReady) "Transcribe Voice Offline" else "Download AI & Transcribe",
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.Bold
+                            )
+                        }
+                    }
+
+                    if (!busy && v.statusText.isNotBlank()) {
+                        Text(v.statusText, color = TextMuted, fontSize = 10.sp)
+                    }
+
+                    // Script Lock + Re-Align
+                    if (v.sourceUri != null) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            InlineCheck("Keep my script", v.keepMyScriptOnTranscribe) {
+                                viewModel.setKeepMyScriptOnTranscribe(it)
+                            }
+                            if (v.timedWords.isNotEmpty()) {
+                                CompactSecondaryButton("Align Script") {
+                                    viewModel.realignScriptToVoice()
+                                }
+                            }
+                        }
+
+                        // Timing Mode & Active-Word Highlight
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            CaptionTimingMode.entries.forEach { mode ->
+                                SelectablePill(
+                                    label = mode.label,
+                                    selected = v.timingMode == mode,
+                                    onClick = { viewModel.setCaptionTimingMode(mode) }
+                                )
+                            }
+                        }
+
+                        if (v.timingMode == CaptionTimingMode.VOICE_SYNCED) {
+                            InlineCheck("Highlight spoken word in accent", v.activeWordHighlight) {
+                                viewModel.setActiveWordHighlight(it)
+                            }
+                        }
+
+                        // Voiceover Mix & Volume
+                        InlineCheck("Include voice audio in preview & export", v.includeInMix) {
+                            viewModel.setVoiceIncludeInMix(it)
+                        }
+
+                        if (v.includeInMix) {
+                            LabeledSlider(
+                                label = "Voice Volume",
+                                valueText = "${v.volume.roundToInt()}%",
+                                value = v.volume,
+                                range = 10f..100f,
+                                onValueChange = { viewModel.setVoiceVolume(it) }
+                            )
+                        }
+                    }
+                }
+
+                // 3. Per-Word Color Styling
                 SectionCard(title = "Word Colors (Tap any word)") {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
@@ -314,7 +525,7 @@ fun InspectorPanel(
                     }
                 }
 
-                // 3. Center Focus Point
+                // 4. Center Focus Point
                 SectionCard(title = "Center Focus Point (iOS Emoji)") {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
@@ -431,7 +642,7 @@ fun InspectorPanel(
                     }
                 }
 
-                // 4. 60fps GPU Hypno Overlays
+                // 5. 60fps GPU Hypno Overlays
                 SectionCard(title = "Hypno Overlays (60fps GPU)") {
                     FlowRow(
                         horizontalArrangement = Arrangement.spacedBy(6.dp),
@@ -509,7 +720,7 @@ fun InspectorPanel(
                     }
                 }
 
-                // 5. Meditative & Binaural Audio Studio
+                // 6. Meditative & Binaural Audio Studio
                 SectionCard(title = "Meditative & Binaural Audio") {
                     FlowRow(
                         horizontalArrangement = Arrangement.spacedBy(6.dp),
@@ -572,7 +783,7 @@ fun InspectorPanel(
                     }
                 }
 
-                // 6. Typography & Custom Fonts
+                // 7. Typography & Custom Fonts
                 SectionCard(title = "Typography & Fonts") {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
@@ -639,7 +850,7 @@ fun InspectorPanel(
                     )
                 }
 
-                // 7. Clip Transitions
+                // 8. Clip Transitions
                 SectionCard(title = "Clip Transitions") {
                     FlowRow(
                         horizontalArrangement = Arrangement.spacedBy(6.dp),

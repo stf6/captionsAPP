@@ -96,7 +96,10 @@ fun EditorScreen(viewModel: EditorViewModel = viewModel()) {
         state.splitMode,
         state.textCase,
         state.wordColors,
-        state.accentColorArgb
+        state.accentColorArgb,
+        state.voice.timingMode,
+        state.voice.timedWords,
+        state.voice.sourceDurationMs
     ) {
         buildTimeline(state)
     }
@@ -117,6 +120,18 @@ fun EditorScreen(viewModel: EditorViewModel = viewModel()) {
         contract = ActivityResultContracts.OpenDocument()
     ) { uri ->
         if (uri != null) viewModel.importCustomAudio(uri)
+    }
+
+    val voiceAudioPickerLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        if (uri != null) viewModel.pickVoiceFromAudioFile(uri)
+    }
+
+    val voiceVideoPickerLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        if (uri != null) viewModel.pickVoiceFromVideoFile(uri)
     }
 
     LaunchedEffect(state.statusMessage) {
@@ -149,6 +164,11 @@ fun EditorScreen(viewModel: EditorViewModel = viewModel()) {
                 .padding(10.dp)
         ) {
             val isWideTablet = maxWidth >= 820.dp
+            val activeSegCount = if (timelinePlan.isVoiceSynced) {
+                timelinePlan.voiceSegments.size
+            } else {
+                timelinePlan.segments.size
+            }
 
             if (isWideTablet) {
                 Row(
@@ -188,10 +208,12 @@ fun EditorScreen(viewModel: EditorViewModel = viewModel()) {
                     InspectorPanel(
                         state = state,
                         words = timelinePlan.words,
-                        segmentCount = timelinePlan.segments.size,
+                        segmentCount = activeSegCount,
                         viewModel = viewModel,
                         onPickCustomFont = { fontPickerLauncher.launch(arrayOf("*/*")) },
                         onPickCustomAudio = { audioPickerLauncher.launch(arrayOf("audio/*")) },
+                        onPickVoiceAudio = { voiceAudioPickerLauncher.launch(arrayOf("audio/*")) },
+                        onPickVoiceVideo = { voiceVideoPickerLauncher.launch(arrayOf("video/*")) },
                         modifier = Modifier
                             .width(348.dp)
                             .fillMaxHeight()
@@ -261,10 +283,12 @@ fun EditorScreen(viewModel: EditorViewModel = viewModel()) {
                         InspectorPanel(
                             state = state,
                             words = timelinePlan.words,
-                            segmentCount = timelinePlan.segments.size,
+                            segmentCount = activeSegCount,
                             viewModel = viewModel,
                             onPickCustomFont = { fontPickerLauncher.launch(arrayOf("*/*")) },
                             onPickCustomAudio = { audioPickerLauncher.launch(arrayOf("audio/*")) },
+                            onPickVoiceAudio = { voiceAudioPickerLauncher.launch(arrayOf("audio/*")) },
+                            onPickVoiceVideo = { voiceVideoPickerLauncher.launch(arrayOf("video/*")) },
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .weight(0.55f)

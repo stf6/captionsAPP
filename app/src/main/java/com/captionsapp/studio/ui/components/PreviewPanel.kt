@@ -79,6 +79,7 @@ import com.captionsapp.studio.model.TimelinePlan
 import com.captionsapp.studio.model.VideoClip
 import com.captionsapp.studio.model.computeCoverBaseScales
 import com.captionsapp.studio.model.findEntryAt
+import com.captionsapp.studio.model.findVoiceSegmentAt
 import com.captionsapp.studio.ui.theme.BgDark
 import com.captionsapp.studio.ui.theme.BorderDark
 import com.captionsapp.studio.ui.theme.PanelAlt
@@ -91,7 +92,7 @@ import kotlin.math.abs
 import kotlin.math.max
 import kotlin.math.roundToLong
 
-// Dual-ExoPlayer Pre-Roll Ping-Pong Preview + Dynamic Trim-Slice Playback + Synced Meditative Audio + GPU Hypno
+// Dual-ExoPlayer Pre-Roll Ping-Pong Preview + Dynamic Trim-Slice Playback + Synced Meditative & Voiceover Audio + GPU Hypno
 @OptIn(UnstableApi::class)
 @Composable
 fun PreviewPanel(
@@ -154,7 +155,21 @@ fun PreviewPanel(
         }
     }
 
-    DisposableEffect(players, ambientPlayer) {
+    // Audio-only ExoPlayer for the selected Voiceover / Video-Audio track (video track disabled so zero GPU cost!)
+    val voicePlayer = remember(context) {
+        val voiceSelector = DefaultTrackSelector(context).apply {
+            setParameters(buildUponParameters().setTrackTypeDisabled(C.TRACK_TYPE_VIDEO, true))
+        }
+        ExoPlayer.Builder(context)
+            .setTrackSelector(voiceSelector)
+            .build()
+            .apply {
+                repeatMode = Player.REPEAT_MODE_OFF
+                playWhenReady = false
+            }
+    }
+
+    DisposableEffect(players, ambientPlayer, voicePlayer) {
         onDispose {
             onPlayingChanged(false)
             players.forEach { p ->
@@ -165,6 +180,10 @@ fun PreviewPanel(
             }
             try {
                 ambientPlayer.release()
+            } catch (_: Throwable) {
+            }
+            try {
+                voicePlayer.release()
             } catch (_: Throwable) {
             }
         }
@@ -207,6 +226,46 @@ fun PreviewPanel(
             }
         } else {
             ambientPlayer.pause()
+        }
+    }
+
+    // Load & sync dedicated Voiceover track (supports separate audio file OR video file!)
+    val voiceUri = state.voice.sourceUri
+    val voiceMixEnabled by rememberUpdatedState(state.voice.includeInMix && voiceUri != null)
+    val voiceVolumeLinear by rememberUpdatedState((state.voice.volume / 100f).coerceIn(0f, 1f))
+    val voiceDurationMsLatest by rememberUpdatedState(state.voice.sourceDurationMs)
+
+    LaunchedEffect(voiceUri) {
+        if (voiceUri == null) {
+            voicePlayer.pause()
+            voicePlayer.clearMediaItems()
+        } else {
+            voicePlayer.setMediaItem(MediaItem.fromUri(voiceUri))
+            voicePlayer.prepare()
+            voicePlayer.volume = voiceVolumeLinear
+            voicePlayer.seekTo(currentTimeMs.coerceAtLeast(0L))
+        }
+    }
+
+    LaunchedEffect(state.voice.volume) {
+        voicePlayer.volume = (state.voice.volume / 100f).coerceIn(0f, 1f)
+    }
+
+    LaunchedEffect(isPlaying, isScrubbing, state.voice.includeInMix, voiceUri) {
+        val shouldPlayVoice = isPlaying && !isScrubbing && state.voice.includeInMix && voiceUri != null
+        if (shouldPlayVoice) {
+            voicePlayer.volume = voiceVolumeLinear
+            if (voiceDurationMsLatest <= 0L || currentTimeMs < voiceDurationMsLatest) {
+                if (abs(voicePlayer.currentPosition - currentTimeMs) > 140L) {
+                    voicePlayer.seekTo(currentTimeMs.coerceAtLeast(0L))
+                }
+                voicePlayer.playWhenReady = true
+                voicePlayer.play()
+            } else {
+                voicePlayer.pause()
+            }
+        } else {
+            voicePlayer.pause()
         }
     }
 
@@ -270,6 +329,23 @@ fun PreviewPanel(
         cueSlot(standbySlot, nextEntry, 0L, autoPlay = false, muted = true)
     }
 
+    fun syncVoicePosition(targetMs: Long, shouldPlay: Boolean) {
+        if (voiceUri == null) return
+        if (!voiceMixEnabled) {
+            voicePlayer.pause()
+            return
+        }
+        val clamped = targetMs.coerceAtLeast(0L)
+        voicePlayer.seekTo(clamped)
+        voicePlayer.volume = voiceVolumeLinear
+        if (shouldPlay && (voiceDurationMsLatest <= 0L || clamped < voiceDurationMsLatest)) {
+            voicePlayer.playWhenReady = true
+            voicePlayer.play()
+        } else {
+            voicePlayer.pause()
+        }
+    }
+
     fun jumpToGlobalTime(targetMs: Long, keepPlaying: Boolean) {
         if (plan.entries.isEmpty()) return
         val pos = findEntryAt(plan, targetMs) ?: return
@@ -289,6 +365,7 @@ fun PreviewPanel(
             muted = !keepClipAudioLatest
         )
         cueStandbyFor(entry.entryIndex, plan)
+        syncVoicePosition(pos.globalTimeMs, keepPlaying)
     }
 
     val playlistSignature = remember(plan.entries) {
@@ -300,6 +377,7 @@ fun PreviewPanel(
             isPlaying = false
             players[0].pause()
             players[1].pause()
+            voicePlayer.pause()
             players[0].clearMediaItems()
             players[1].clearMediaItems()
             activeEntryIdx = -1
@@ -375,6 +453,7 @@ fun PreviewPanel(
 
             if (reachedEnd) {
                 val nextEntry = plan.entries[nextIdx]
+                val wrappedToStart = nextIdx == 0
                 if (standbyEntryIdx == nextIdx) {
                     standbyP.volume = if (keepClipAudioLatest) 1f else 0f
                     if (!standbyPreRolled) {
@@ -385,6 +464,9 @@ fun PreviewPanel(
                     activeEntryIdx = nextIdx
                     standbyPreRolled = false
                     currentTimeMs = nextEntry.startTimeMs
+                    if (wrappedToStart) {
+                        syncVoicePosition(0L, shouldPlay = true)
+                    }
 
                     activeP.volume = 0f
                     activeP.pause()
@@ -430,6 +512,9 @@ fun PreviewPanel(
     val latestOnUpdateFraming by rememberUpdatedState(onUpdateFraming)
 
     val overlayTimeMs = if (isPlaying) currentTimeMs else currentTimeMs + idleHypnoClockMs
+    val activeVoiceSegment = remember(plan.isVoiceSynced, plan.voiceSegments, currentTimeMs) {
+        if (plan.isVoiceSynced) findVoiceSegmentAt(plan.voiceSegments, currentTimeMs) else null
+    }
 
     Surface(
         modifier = modifier,
@@ -457,6 +542,9 @@ fun PreviewPanel(
                     letterSpacing = 0.8.sp
                 )
                 Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    if (plan.isVoiceSynced) {
+                        BadgePill("Voice-Synced")
+                    }
                     BadgePill(state.aspectRatio.label)
                     BadgePill("${"%.1f".format(plan.totalDurationMs / 1000f)}s total")
                 }
@@ -588,8 +676,12 @@ fun PreviewPanel(
                             focusEmojiBitmap = focusEmojiBitmap,
                             transitionType = state.transitionType,
                             transitionDurationMs = state.transitionDurationMs,
-                            globalTimeMs = overlayTimeMs,
-                            hypnoForPreview = state.hypno
+                            globalTimeMs = if (plan.isVoiceSynced) currentTimeMs else overlayTimeMs,
+                            hypnoForPreview = state.hypno,
+                            voiceSegment = activeVoiceSegment,
+                            isVoiceSynced = plan.isVoiceSynced,
+                            activeWordHighlight = state.voice.activeWordHighlight,
+                            accentColorArgb = state.accentColorArgb
                         )
                     }
                 }
@@ -643,10 +735,13 @@ fun PreviewPanel(
                             isPlaying = false
                             players[0].pause()
                             players[1].pause()
+                            voicePlayer.pause()
                         } else {
                             onStopAuditionAudio()
                             if (currentTimeMs >= plan.totalDurationMs - 30L) {
                                 jumpToGlobalTime(0L, keepPlaying = true)
+                            } else {
+                                syncVoicePosition(currentTimeMs, shouldPlay = true)
                             }
                             isPlaying = true
                         }

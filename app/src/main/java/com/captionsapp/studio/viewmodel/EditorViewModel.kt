@@ -17,11 +17,13 @@ import com.captionsapp.studio.engine.EmojiCache
 import com.captionsapp.studio.engine.FontManager
 import com.captionsapp.studio.engine.PresetStore
 import com.captionsapp.studio.engine.VideoExporter
+import com.captionsapp.studio.engine.VoiceTranscriber
 import com.captionsapp.studio.model.AmbientPreset
 import com.captionsapp.studio.model.AspectRatioOption
 import com.captionsapp.studio.model.BUILTIN_FONTS
 import com.captionsapp.studio.model.BUILTIN_STYLE_PRESETS
 import com.captionsapp.studio.model.COLOR_WHITE_ARGB
+import com.captionsapp.studio.model.CaptionTimingMode
 import com.captionsapp.studio.model.EditorUiState
 import com.captionsapp.studio.model.ExportProgressState
 import com.captionsapp.studio.model.FocusMode
@@ -31,6 +33,7 @@ import com.captionsapp.studio.model.PaintMode
 import com.captionsapp.studio.model.SplitMode
 import com.captionsapp.studio.model.StylePreset
 import com.captionsapp.studio.model.TextCaseMode
+import com.captionsapp.studio.model.TimedWord
 import com.captionsapp.studio.model.TransitionType
 import com.captionsapp.studio.model.VideoClip
 import com.captionsapp.studio.model.buildTimeline
@@ -85,8 +88,10 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
 
     private var exportJob: Job? = null
     private var bgOptimizerJob: Job? = null
+    private var voiceJob: Job? = null
     private var isPreviewPlaying: Boolean = false
     private val failedSliceKeys = mutableSetOf<SliceCacheKey>()
+    private var rawDetectedVoiceWords: List<TimedWord> = emptyList()
 
     init {
         clearStaleSliceCacheFiles()
@@ -130,11 +135,19 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
                 val restored = PresetStore.loadLastStyle(app)
                 Triple(fonts, presets, restored)
             }
+            val voiceModelReady = withContext(Dispatchers.IO) {
+                VoiceTranscriber.isModelReady(app)
+            }
 
             val allFonts = BUILTIN_FONTS + customFonts
             val allPresets = BUILTIN_STYLE_PRESETS + userPresets
 
             _uiState.update { st ->
+                val base = st.copy(
+                    availableFonts = allFonts,
+                    savedPresets = allPresets,
+                    voice = st.voice.copy(modelReady = voiceModelReady)
+                )
                 if (lastStyle != null) {
                     val snap = lastStyle.snapshot
                     val resolvedFontId = if (allFonts.any { it.id == snap.style.fontId }) {
@@ -143,9 +156,7 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
                         "libre_baskerville"
                     }
                     val validActiveId = lastStyle.activePresetId?.takeIf { id -> allPresets.any { it.id == id } }
-                    st.copy(
-                        availableFonts = allFonts,
-                        savedPresets = allPresets,
+                    base.copy(
                         activePresetId = validActiveId,
                         accentColorArgb = snap.accentColorArgb,
                         brushColorArgb = snap.accentColorArgb,
@@ -156,17 +167,14 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
                         hypno = snap.hypno,
                         transitionType = snap.transitionType,
                         transitionDurationMs = snap.transitionDurationMs,
-                        ambient = st.ambient.copy(
+                        ambient = base.ambient.copy(
                             preset = snap.ambientPreset,
                             volume = snap.ambientVolume,
                             fadeEdges = snap.ambientFadeEdges
                         )
                     )
                 } else {
-                    st.copy(
-                        availableFonts = allFonts,
-                        savedPresets = allPresets
-                    )
+                    base
                 }
             }
 
@@ -178,7 +186,6 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
                 prepareAmbientPreviewWav(currentAfterRestore.ambient.preset)
             }
 
-            // Debounced auto-save whenever any style/FX/audio setting changes
             _uiState
                 .map { AutoSavePayload(extractStyleSnapshot(it), it.activePresetId) }
                 .distinctUntilChanged()
@@ -200,6 +207,345 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
                 _uiState.update { it.copy(ambientPreviewUri = Uri.fromFile(wav)) }
             }
         }
+    }
+
+    // ---------- Phase 3B: Offline English Voice-to-Caption AI (Separate Audio OR Video Audio) ----------
+    private fun probeAudioTrackDurationMs(uri: Uri): Long? {
+        val extractor = MediaExtractor()
+        return try {
+            extractor.setDataSource(getApplication(), uri, null)
+            for (i in 0 until extractor.trackCount) {
+                val fmt = extractor.getTrackFormat(i)
+                val mime = fmt.getString(MediaFormat.KEY_MIME) ?: ""
+                if (mime.startsWith("audio/")) {
+                    val durUs = if (fmt.containsKey(MediaFormat.KEY_DURATION)) {
+                        fmt.getLong(MediaFormat.KEY_DURATION)
+                    } else {
+                        0L
+                    }
+                    if (durUs > 0L) return durUs / 1000L
+                    // Fallback to MediaMetadataRetriever when container omits track duration
+                    val mmr = MediaMetadataRetriever()
+                    return try {
+                        mmr.setDataSource(getApplication(), uri)
+                        mmr.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull() ?: 1000L
+                    } finally {
+                        try {
+                            mmr.release()
+                        } catch (_: Throwable) {
+                        }
+                    }
+                }
+            }
+            null // No audio track found
+        } catch (_: Throwable) {
+            null
+        } finally {
+            try {
+                extractor.release()
+            } catch (_: Throwable) {
+            }
+        }
+    }
+
+    fun pickVoiceFromAudioFile(uri: Uri) {
+        loadVoiceSource(uri = uri, isVideo = false, clipId = null, explicitName = null)
+    }
+
+    fun pickVoiceFromVideoFile(uri: Uri) {
+        loadVoiceSource(uri = uri, isVideo = true, clipId = null, explicitName = null)
+    }
+
+    fun pickVoiceFromImportedClip(clipId: String) {
+        val clip = _uiState.value.clips.firstOrNull { it.id == clipId } ?: return
+        loadVoiceSource(uri = clip.uri, isVideo = true, clipId = clip.id, explicitName = clip.displayName)
+    }
+
+    private fun loadVoiceSource(uri: Uri, isVideo: Boolean, clipId: String?, explicitName: String?) {
+        viewModelScope.launch {
+            try {
+                getApplication<Application>().contentResolver.takePersistableUriPermission(
+                    uri,
+                    Intent.FLAG_GRANT_READ_URI_PERMISSION
+                )
+            } catch (_: Throwable) {
+            }
+
+            val durMs = withContext(Dispatchers.IO) { probeAudioTrackDurationMs(uri) }
+            if (durMs == null) {
+                postStatus(
+                    if (isVideo) "That video has no audio track to transcribe."
+                    else "Could not read audio track from that file."
+                )
+                return@launch
+            }
+
+            val name = explicitName ?: queryFileName(uri) ?: if (isVideo) "Video Audio" else "Voiceover Audio"
+            rawDetectedVoiceWords = emptyList()
+            _uiState.update { st ->
+                st.copy(
+                    voice = st.voice.copy(
+                        sourceUri = uri,
+                        sourceDisplayName = name,
+                        sourceIsVideo = isVideo,
+                        sourceClipId = clipId,
+                        sourceDurationMs = durMs,
+                        includeInMix = true,
+                        timedWords = emptyList(),
+                        timingMode = CaptionTimingMode.CLIP_SYNCED,
+                        statusText = "Ready to transcribe (${"%.1f".format(durMs / 1000f)}s)"
+                    ),
+                    statusMessage = "Loaded voice source: $name"
+                )
+            }
+        }
+    }
+
+    fun clearVoiceSource() {
+        cancelVoiceWork()
+        rawDetectedVoiceWords = emptyList()
+        _uiState.update { st ->
+            st.copy(
+                voice = st.voice.copy(
+                    sourceUri = null,
+                    sourceDisplayName = "",
+                    sourceIsVideo = false,
+                    sourceClipId = null,
+                    sourceDurationMs = 0L,
+                    timedWords = emptyList(),
+                    timingMode = CaptionTimingMode.CLIP_SYNCED,
+                    statusText = ""
+                ),
+                statusMessage = "Cleared voice track"
+            )
+        }
+    }
+
+    fun setVoiceIncludeInMix(include: Boolean) {
+        _uiState.update { it.copy(voice = it.voice.copy(includeInMix = include)) }
+    }
+
+    fun setVoiceVolume(volume: Float) {
+        _uiState.update { it.copy(voice = it.voice.copy(volume = volume.coerceIn(10f, 100f))) }
+    }
+
+    fun setCaptionTimingMode(mode: CaptionTimingMode) {
+        val st = _uiState.value
+        if (mode == CaptionTimingMode.VOICE_SYNCED && st.voice.timedWords.isEmpty()) {
+            postStatus("Transcribe a voice or video audio track first to enable Voice-Synced timing.")
+            return
+        }
+        _uiState.update { it.copy(voice = it.voice.copy(timingMode = mode)) }
+    }
+
+    fun setActiveWordHighlight(enabled: Boolean) {
+        _uiState.update { it.copy(voice = it.voice.copy(activeWordHighlight = enabled)) }
+    }
+
+    fun setKeepMyScriptOnTranscribe(keep: Boolean) {
+        _uiState.update { it.copy(voice = it.voice.copy(keepMyScriptOnTranscribe = keep)) }
+    }
+
+    fun downloadOfflineVoiceModel() {
+        val v = _uiState.value.voice
+        if (v.isDownloadingModel || v.isTranscribing) return
+
+        voiceJob = viewModelScope.launch {
+            _uiState.update {
+                it.copy(
+                    voice = it.voice.copy(
+                        isDownloadingModel = true,
+                        progress = 0.02f,
+                        statusText = "Starting offline English AI download…"
+                    )
+                )
+            }
+            try {
+                VoiceTranscriber.ensureModelDownloaded(getApplication()) { p, msg ->
+                    _uiState.update {
+                        it.copy(voice = it.voice.copy(progress = p.coerceIn(0f, 1f), statusText = msg))
+                    }
+                }
+                _uiState.update {
+                    it.copy(
+                        voice = it.voice.copy(
+                            modelReady = true,
+                            isDownloadingModel = false,
+                            progress = 1f,
+                            statusText = "Offline English AI ready"
+                        ),
+                        statusMessage = "Offline English AI model installed!"
+                    )
+                }
+            } catch (_: CancellationException) {
+                _uiState.update {
+                    it.copy(
+                        voice = it.voice.copy(
+                            isDownloadingModel = false,
+                            progress = 0f,
+                            statusText = "Download cancelled"
+                        )
+                    )
+                }
+            } catch (err: Throwable) {
+                _uiState.update {
+                    it.copy(
+                        voice = it.voice.copy(
+                            isDownloadingModel = false,
+                            progress = 0f,
+                            statusText = "Download error: ${err.localizedMessage ?: "check internet"}"
+                        ),
+                        statusMessage = "Could not download English AI model: ${err.localizedMessage ?: "error"}"
+                    )
+                }
+            }
+        }
+    }
+
+    fun transcribeSelectedVoice() {
+        val current = _uiState.value
+        val v = current.voice
+        if (v.isDownloadingModel || v.isTranscribing) return
+        val sourceUri = v.sourceUri
+        if (sourceUri == null) {
+            postStatus("Pick an audio clip or video audio source first.")
+            return
+        }
+
+        pauseBackgroundOptimizer()
+
+        voiceJob = viewModelScope.launch {
+            _uiState.update {
+                it.copy(
+                    voice = it.voice.copy(
+                        isTranscribing = true,
+                        progress = 0.02f,
+                        statusText = "Preparing offline transcription…"
+                    )
+                )
+            }
+            try {
+                val res = VoiceTranscriber.transcribeMediaUri(
+                    context = getApplication(),
+                    uri = sourceUri,
+                    onProgress = { p, msg ->
+                        _uiState.update {
+                            it.copy(voice = it.voice.copy(progress = p.coerceIn(0f, 1f), statusText = msg))
+                        }
+                    }
+                )
+
+                if (res.words.isEmpty()) {
+                    _uiState.update {
+                        it.copy(
+                            voice = it.voice.copy(
+                                modelReady = true,
+                                isTranscribing = false,
+                                progress = 0f,
+                                statusText = "No English speech detected in this audio."
+                            ),
+                            statusMessage = "No spoken English words were detected."
+                        )
+                    }
+                    return@launch
+                }
+
+                rawDetectedVoiceWords = res.words
+                val stNow = _uiState.value
+                val keepScript = stNow.voice.keepMyScriptOnTranscribe && stNow.captionText.isNotBlank()
+
+                val finalTimedWords = if (keepScript) {
+                    VoiceTranscriber.alignScriptToTimedWords(
+                        scriptText = stNow.captionText,
+                        detectedWords = res.words,
+                        fallbackDurationMs = res.audioDurationMs
+                    )
+                } else {
+                    res.words
+                }
+
+                val finalCaptionText = if (keepScript) stNow.captionText else res.transcriptText
+                val finalDurMs = max(stNow.voice.sourceDurationMs, res.audioDurationMs)
+
+                _uiState.update { st ->
+                    st.copy(
+                        captionText = finalCaptionText,
+                        wordColors = if (keepScript) st.wordColors else emptyMap(),
+                        voice = st.voice.copy(
+                            modelReady = true,
+                            isTranscribing = false,
+                            progress = 1f,
+                            sourceDurationMs = finalDurMs,
+                            timedWords = finalTimedWords,
+                            timingMode = CaptionTimingMode.VOICE_SYNCED,
+                            statusText = if (keepScript) {
+                                "Aligned ${finalTimedWords.size} script words to voice!"
+                            } else {
+                                "Synced ${finalTimedWords.size} spoken words!"
+                            }
+                        ),
+                        statusMessage = "Transcribed ${finalTimedWords.size} words → Voice-Synced mode active"
+                    )
+                }
+                _seekRequestMs.value = 0L
+            } catch (_: CancellationException) {
+                _uiState.update {
+                    it.copy(
+                        voice = it.voice.copy(
+                            isTranscribing = false,
+                            progress = 0f,
+                            statusText = "Transcription cancelled"
+                        )
+                    )
+                }
+            } catch (err: Throwable) {
+                _uiState.update {
+                    it.copy(
+                        voice = it.voice.copy(
+                            isTranscribing = false,
+                            progress = 0f,
+                            statusText = "Error: ${err.localizedMessage ?: "transcription failed"}"
+                        ),
+                        statusMessage = "Transcription failed: ${err.localizedMessage ?: "error"}"
+                    )
+                }
+            } finally {
+                scheduleBackgroundOptimizer(debounceMs = 400L)
+            }
+        }
+    }
+
+    fun realignScriptToVoice() {
+        val st = _uiState.value
+        val baseWords = rawDetectedVoiceWords.ifEmpty { st.voice.timedWords }
+        if (baseWords.isEmpty()) {
+            postStatus("Transcribe a voice track first before aligning your script.")
+            return
+        }
+        if (st.captionText.isBlank()) {
+            postStatus("Type or paste your script in Caption Script first.")
+            return
+        }
+        val aligned = VoiceTranscriber.alignScriptToTimedWords(
+            scriptText = st.captionText,
+            detectedWords = baseWords,
+            fallbackDurationMs = st.voice.sourceDurationMs
+        )
+        _uiState.update {
+            it.copy(
+                voice = it.voice.copy(
+                    timedWords = aligned,
+                    timingMode = CaptionTimingMode.VOICE_SYNCED,
+                    statusText = "Script locked (${aligned.size} words aligned)"
+                ),
+                statusMessage = "Aligned ${aligned.size} script words to voice timing"
+            )
+        }
+    }
+
+    fun cancelVoiceWork() {
+        voiceJob?.cancel()
+        voiceJob = null
     }
 
     // ---------- Phase 3A: 1-Tap Saved Style Presets ----------
@@ -320,7 +666,7 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
         }
     }
 
-    // ---------- Instant Multi-Clip Import (~0.15s/clip) + Dynamic Trim-Slice Background Optimizer ----------
+    // ---------- Instant Multi-Clip Import + Dynamic Trim-Slice Background Optimizer ----------
     fun importVideos(uris: List<Uri>) {
         if (uris.isEmpty()) return
         if (_uiState.value.isImporting) return
@@ -393,7 +739,8 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
     private fun scheduleBackgroundOptimizer(debounceMs: Long = 500L) {
         val st = _uiState.value
         if (!st.autoOptimizeClips || isPreviewPlaying || st.isImporting ||
-            st.normalizingClipId != null || st.exportState is ExportProgressState.Running
+            st.voice.isTranscribing || st.normalizingClipId != null ||
+            st.exportState is ExportProgressState.Running
         ) {
             return
         }
@@ -493,7 +840,8 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
         while (true) {
             val cur = _uiState.value
             if (!cur.autoOptimizeClips || isPreviewPlaying || cur.isImporting ||
-                cur.normalizingClipId != null || cur.exportState is ExportProgressState.Running
+                cur.voice.isTranscribing || cur.normalizingClipId != null ||
+                cur.exportState is ExportProgressState.Running
             ) {
                 _uiState.update { it.copy(backgroundOptimizeStatus = "") }
                 break
@@ -1303,7 +1651,15 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
             currentMap[wordIndex] = nextColor
             st.copy(wordColors = currentMap)
         }
-        val tl = buildTimeline(_uiState.value)
+        val stNow = _uiState.value
+        val tl = buildTimeline(stNow)
+        if (tl.isVoiceSynced) {
+            val timedWord = stNow.voice.timedWords.getOrNull(wordIndex)
+            if (timedWord != null) {
+                _seekRequestMs.value = timedWord.startMs + 20L
+                return
+            }
+        }
         tl.entries.getOrNull(segmentIndex)?.let { _seekRequestMs.value = it.startTimeMs + 40L }
     }
 
