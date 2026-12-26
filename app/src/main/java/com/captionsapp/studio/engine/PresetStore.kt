@@ -119,6 +119,7 @@ object PresetStore {
             put("posXPercent", p.style.posXPercent.toDouble())
             put("posYPercent", p.style.posYPercent.toDouble())
             put("maxWidthPercent", p.style.maxWidthPercent.toDouble())
+            put("rotationDeg", p.style.rotationDeg.toDouble())
             put("shadowStrength", p.style.shadowStrength.toDouble())
             put("letterSpacingEm", p.style.letterSpacingEm.toDouble())
             put("popAnim", p.style.popAnim)
@@ -215,6 +216,7 @@ object PresetStore {
                 posXPercent = s.optDouble("posXPercent", 50.0).toFloat().coerceIn(10f, 90f),
                 posYPercent = s.optDouble("posYPercent", 50.0).toFloat().coerceIn(10f, 90f),
                 maxWidthPercent = s.optDouble("maxWidthPercent", 84.0).toFloat().coerceIn(25f, 94f),
+                rotationDeg = s.optDouble("rotationDeg", 0.0).toFloat().coerceIn(-180f, 180f),
                 shadowStrength = s.optDouble("shadowStrength", 35.0).toFloat().coerceIn(0f, 100f),
                 letterSpacingEm = s.optDouble("letterSpacingEm", -0.01).toFloat().coerceIn(-0.08f, 0.25f),
                 popAnim = legacyPop,
@@ -301,7 +303,7 @@ object PresetStore {
                                 posYPercent = w.optDouble("posYPercent", 14.0).toFloat().coerceIn(5f, 95f),
                                 fontSizePx = w.optDouble("fontSizePx", 58.0).toFloat().coerceIn(24f, 180f),
                                 opacity = w.optDouble("opacity", 58.0).toFloat().coerceIn(10f, 100f),
-                                rotationDeg = w.optDouble("rotationDeg", 0.0).toFloat().coerceIn(-45f, 45f),
+                                rotationDeg = w.optDouble("rotationDeg", 0.0).toFloat().coerceIn(-180f, 180f),
                                 colorArgb = w.optInt("colorArgb", COLOR_WHITE_ARGB),
                                 designStyle = safeEnum(w.optString("designStyle"), TextDesignStyle.CLEAN),
                                 animation = safeEnum(w.optString("animation"), WatermarkAnimation.NONE),

@@ -98,6 +98,51 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
     private val _seekRequestMs = MutableStateFlow<Long?>(null)
     val seekRequestMs: StateFlow<Long?> = _seekRequestMs.asStateFlow()
 
+    private data class UndoSnapshot(
+        val captionText: String,
+        val splitMode: SplitMode,
+        val wordsPerClip: Int,
+        val textCase: TextCaseMode,
+        val wordColors: Map<Int, Int>,
+        val accentColorArgb: Int,
+        val style: CaptionStyle,
+        val focus: FocusPointConfig,
+        val hypno: HypnoOverlayConfig,
+        val depth: DepthMaskConfig,
+        val watermarks: List<WatermarkItem>,
+        val transitionType: TransitionType,
+        val transitionDurationMs: Long,
+        val aspectRatio: AspectRatioOption
+    )
+
+    private val undoStack = ArrayDeque<UndoSnapshot>()
+    private val redoStack = ArrayDeque<UndoSnapshot>()
+    private var lastUndoCaptureMs = 0L
+    private var lastObservedSnapshot: UndoSnapshot? = null
+    private var suppressUndoRecord = false
+
+    private val _canUndo = MutableStateFlow(false)
+    val canUndo: StateFlow<Boolean> = _canUndo.asStateFlow()
+    private val _canRedo = MutableStateFlow(false)
+    val canRedo: StateFlow<Boolean> = _canRedo.asStateFlow()
+
+    private fun captureUndoSnapshot(st: EditorUiState) = UndoSnapshot(
+        captionText = st.captionText,
+        splitMode = st.splitMode,
+        wordsPerClip = st.wordsPerClip,
+        textCase = st.textCase,
+        wordColors = st.wordColors,
+        accentColorArgb = st.accentColorArgb,
+        style = st.style,
+        focus = st.focus,
+        hypno = st.hypno,
+        depth = st.depth,
+        watermarks = st.watermarks,
+        transitionType = st.transitionType,
+        transitionDurationMs = st.transitionDurationMs,
+        aspectRatio = st.aspectRatio
+    )
+
     private var exportJob: Job? = null
     private var bgOptimizerJob: Job? = null
     private var voiceJob: Job? = null
@@ -108,6 +153,98 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
     init {
         clearStaleSliceCacheFiles()
         restorePersistedStyleAndObserveAutoSave()
+        observeUndoHistory()
+    }
+
+    private fun observeUndoHistory() {
+        viewModelScope.launch {
+            _uiState.collect { st ->
+                val cur = captureUndoSnapshot(st)
+                if (suppressUndoRecord) {
+                    lastObservedSnapshot = cur
+                    return@collect
+                }
+                val prev = lastObservedSnapshot
+                if (prev == null) {
+                    lastObservedSnapshot = cur
+                    return@collect
+                }
+                if (prev != cur) {
+                    val now = System.currentTimeMillis()
+                    if (now - lastUndoCaptureMs >= 420L || undoStack.isEmpty()) {
+                        undoStack.addLast(prev)
+                        if (undoStack.size > 35) undoStack.removeFirst()
+                        redoStack.clear()
+                        _canUndo.value = undoStack.isNotEmpty()
+                        _canRedo.value = false
+                    }
+                    lastUndoCaptureMs = now
+                    lastObservedSnapshot = cur
+                }
+            }
+        }
+    }
+
+    fun undo() {
+        val prev = undoStack.removeLastOrNull() ?: return
+        val cur = captureUndoSnapshot(_uiState.value)
+        redoStack.addLast(cur)
+        if (redoStack.size > 35) redoStack.removeFirst()
+        suppressUndoRecord = true
+        _uiState.update { st ->
+            st.copy(
+                captionText = prev.captionText,
+                splitMode = prev.splitMode,
+                wordsPerClip = prev.wordsPerClip,
+                textCase = prev.textCase,
+                wordColors = prev.wordColors,
+                accentColorArgb = prev.accentColorArgb,
+                style = prev.style,
+                focus = prev.focus,
+                hypno = prev.hypno,
+                depth = prev.depth,
+                watermarks = prev.watermarks,
+                transitionType = prev.transitionType,
+                transitionDurationMs = prev.transitionDurationMs,
+                aspectRatio = prev.aspectRatio,
+                activePresetId = null
+            )
+        }
+        lastObservedSnapshot = prev
+        suppressUndoRecord = false
+        _canUndo.value = undoStack.isNotEmpty()
+        _canRedo.value = redoStack.isNotEmpty()
+    }
+
+    fun redo() {
+        val next = redoStack.removeLastOrNull() ?: return
+        val cur = captureUndoSnapshot(_uiState.value)
+        undoStack.addLast(cur)
+        if (undoStack.size > 35) undoStack.removeFirst()
+        suppressUndoRecord = true
+        _uiState.update { st ->
+            st.copy(
+                captionText = next.captionText,
+                splitMode = next.splitMode,
+                wordsPerClip = next.wordsPerClip,
+                textCase = next.textCase,
+                wordColors = next.wordColors,
+                accentColorArgb = next.accentColorArgb,
+                style = next.style,
+                focus = next.focus,
+                hypno = next.hypno,
+                depth = next.depth,
+                watermarks = next.watermarks,
+                transitionType = next.transitionType,
+                transitionDurationMs = next.transitionDurationMs,
+                aspectRatio = next.aspectRatio,
+                activePresetId = null
+            )
+        }
+        lastObservedSnapshot = next
+        suppressUndoRecord = false
+        _canUndo.value = undoStack.isNotEmpty()
+        _canRedo.value = redoStack.isNotEmpty()
     }
 
     private fun extractStyleSnapshot(
@@ -1879,12 +2016,22 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
         }
     }
 
+    fun updateCaptionRotation(rotationDeg: Float) {
+        val norm = ((rotationDeg + 180f) % 360f + 360f) % 360f - 180f
+        _uiState.update {
+            it.copy(
+                style = it.style.copy(rotationDeg = norm),
+                activePresetId = null
+            )
+        }
+    }
+
     fun resetCaptionPosition() {
         _uiState.update {
             it.copy(
-                style = it.style.copy(posXPercent = 50f, posYPercent = 50f),
+                style = it.style.copy(posXPercent = 50f, posYPercent = 50f, rotationDeg = 0f),
                 activePresetId = null,
-                statusMessage = "Centered all captions"
+                statusMessage = "Centered & leveled all captions"
             )
         }
     }

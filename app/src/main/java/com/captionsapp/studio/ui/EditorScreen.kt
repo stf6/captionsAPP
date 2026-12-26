@@ -21,14 +21,13 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.systemBarsPadding
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.layout.ExperimentalLayoutApi
-import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.ArrowDropDown
-import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Download
+import androidx.compose.material.icons.filled.Redo
+import androidx.compose.material.icons.filled.Undo
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -66,6 +65,7 @@ import com.captionsapp.studio.model.VideoClip
 import com.captionsapp.studio.model.aspectRatioDisplayLabel
 import com.captionsapp.studio.model.buildTimeline
 import com.captionsapp.studio.ui.components.ClipsPanel
+import com.captionsapp.studio.ui.components.CustomColorPickerDialog
 import com.captionsapp.studio.ui.components.FilmoraBottomToolbar
 import com.captionsapp.studio.ui.components.FilmoraTool
 import com.captionsapp.studio.ui.components.FilmoraToolDrawerHeader
@@ -76,7 +76,6 @@ import com.captionsapp.studio.ui.components.InspectorPanel
 import com.captionsapp.studio.ui.components.InspectorSectionFilter
 import com.captionsapp.studio.ui.components.PreviewPanel
 import com.captionsapp.studio.ui.components.TextDrawerSubTab
-import com.captionsapp.studio.ui.theme.APP_ACCENT_PRESETS
 import com.captionsapp.studio.ui.theme.BgDark
 import com.captionsapp.studio.ui.theme.BorderDark
 import com.captionsapp.studio.ui.theme.DangerRed
@@ -98,6 +97,8 @@ fun EditorScreen(viewModel: EditorViewModel = viewModel()) {
     val state by viewModel.uiState.collectAsState()
     val focusEmojiBitmap by viewModel.focusEmojiBitmap.collectAsState()
     val seekRequestMs by viewModel.seekRequestMs.collectAsState()
+    val canUndo by viewModel.canUndo.collectAsState()
+    val canRedo by viewModel.canRedo.collectAsState()
 
     var activeClipId by remember { mutableStateOf<String?>(null) }
     var playbackTimeMs by remember { mutableLongStateOf(0L) }
@@ -167,6 +168,23 @@ fun EditorScreen(viewModel: EditorViewModel = viewModel()) {
         viewModel.clearStatusMessage()
     }
 
+    val onUpdateWatermarkTransform = { id: String, x: Float, y: Float, sz: Float ->
+        viewModel.updateWatermark(id) { wm ->
+            wm.copy(posXPercent = x, posYPercent = y, fontSizePx = sz)
+        }
+    }
+    val onUpdateWatermarkOpacity = { id: String, op: Float ->
+        viewModel.updateWatermark(id) { wm -> wm.copy(opacity = op) }
+    }
+    val onUpdateWatermarkRotation = { id: String, deg: Float ->
+        viewModel.updateWatermark(id) { wm -> wm.copy(rotationDeg = deg) }
+    }
+    val onResetWatermarkPosition = { id: String ->
+        viewModel.updateWatermark(id) { wm ->
+            wm.copy(posXPercent = 50f, posYPercent = 50f, rotationDeg = 0f)
+        }
+    }
+
     Scaffold(
         modifier = Modifier
             .fillMaxSize()
@@ -182,6 +200,10 @@ fun EditorScreen(viewModel: EditorViewModel = viewModel()) {
                 exportShortSidePx = state.exportConfig.shortSidePx,
                 isExporting = state.exportState is ExportProgressState.Running,
                 canExport = state.clips.isNotEmpty(),
+                canUndo = canUndo,
+                canRedo = canRedo,
+                onUndo = { viewModel.undo() },
+                onRedo = { viewModel.redo() },
                 onSelectAppAccent = { viewModel.setAppAccentColor(it) },
                 onSelectAspectRatio = { viewModel.setAspectRatio(it) },
                 onCycleExportQuality = {
@@ -202,17 +224,18 @@ fun EditorScreen(viewModel: EditorViewModel = viewModel()) {
                 .padding(innerPadding)
                 .padding(horizontal = 8.dp, vertical = 6.dp)
         ) {
-            val isWideTablet = maxWidth >= 820.dp
+            val isLandscapeStudio = maxWidth >= 860.dp && maxWidth > maxHeight
+            val isPortraitTabletStudio = !isLandscapeStudio && maxWidth >= 560.dp
             val activeSegCount = if (timelinePlan.isVoiceSynced) {
                 timelinePlan.voiceSegments.size
             } else {
                 timelinePlan.segments.size
             }
 
-            if (isWideTablet) {
-                // Pro Tablet NLE Layout:
-                // Top: 3-Pane Workspace (Clips left | Clean Filmora Preview center | Collapsible Tool-Button Inspector right)
-                // Bottom: Full-Width Multi-Track Horizontal Filmstrip Timeline with generous breathing room
+            if (isLandscapeStudio) {
+                // 1. Landscape Wide Tablet / Desktop NLE Studio:
+                // Top: 3-Pane Workspace (Clips left | Clean Preview center | Collapsible Right Panel)
+                // Bottom: Full-Width Multi-Track Horizontal Filmstrip Timeline
                 Column(
                     modifier = Modifier.fillMaxSize(),
                     verticalArrangement = Arrangement.spacedBy(8.dp)
@@ -250,7 +273,8 @@ fun EditorScreen(viewModel: EditorViewModel = viewModel()) {
                             onFitFraming = { id -> viewModel.fitClipInFrame(id) },
                             onResetFraming = { id -> viewModel.resetClipFraming(id) },
                             onUpdateCaptionTransform = { x, y, sz -> viewModel.updateCaptionTransform(x, y, sz) },
-                        onUpdateCaptionMaxWidth = { wPct -> viewModel.updateCaptionMaxWidth(wPct) },
+                            onUpdateCaptionMaxWidth = { wPct -> viewModel.updateCaptionMaxWidth(wPct) },
+                            onUpdateCaptionRotation = { deg -> viewModel.updateCaptionRotation(deg) },
                             onResetCaptionPosition = { viewModel.resetCaptionPosition() },
                             onSelectExportQuality = { viewModel.setExportQuality(it) },
                             onKeepAudioChanged = { viewModel.setKeepClipAudio(it) },
@@ -258,19 +282,10 @@ fun EditorScreen(viewModel: EditorViewModel = viewModel()) {
                             onCurrentTimeChanged = { playbackTimeMs = it },
                             selectedWatermarkId = selectedWatermarkId,
                             onSelectWatermark = { selectedWatermarkId = it },
-                            onUpdateWatermarkTransform = { id, x, y, sz ->
-                                viewModel.updateWatermark(id) { wm ->
-                                    wm.copy(posXPercent = x, posYPercent = y, fontSizePx = sz)
-                                }
-                            },
-                            onUpdateWatermarkOpacity = { id, op ->
-                                viewModel.updateWatermark(id) { wm -> wm.copy(opacity = op) }
-                            },
-                            onResetWatermarkPosition = { id ->
-                                viewModel.updateWatermark(id) { wm ->
-                                    wm.copy(posXPercent = 50f, posYPercent = 50f, rotationDeg = 0f)
-                                }
-                            },
+                            onUpdateWatermarkTransform = onUpdateWatermarkTransform,
+                            onUpdateWatermarkOpacity = onUpdateWatermarkOpacity,
+                            onUpdateWatermarkRotation = onUpdateWatermarkRotation,
+                            onResetWatermarkPosition = onResetWatermarkPosition,
                             modifier = Modifier
                                 .weight(1f)
                                 .fillMaxHeight()
@@ -319,9 +334,112 @@ fun EditorScreen(viewModel: EditorViewModel = viewModel()) {
                             .height(178.dp)
                     )
                 }
+            } else if (isPortraitTabletStudio) {
+                // 2. Portrait Tablet / Vertical Studio Layout:
+                // Top: Full-Width Large Live Preview (uncrushed 9:16 stage + sleek transport strip)
+                // Middle: Full-Width Left-Aligned Multi-Track Filmstrip Timeline
+                // Bottom (below timeline): Clips (left) + Entire Collapsible Right Panel (right)
+                Column(
+                    modifier = Modifier.fillMaxSize(),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    PreviewPanel(
+                        state = state,
+                        plan = timelinePlan,
+                        focusEmojiBitmap = focusEmojiBitmap,
+                        seekRequestMs = seekRequestMs,
+                        onSeekRequestConsumed = { viewModel.consumeSeekRequest() },
+                        onActiveClipChanged = { activeClipId = it },
+                        onPlayingChanged = {
+                            isPreviewPlaying = it
+                            viewModel.setPreviewPlaying(it)
+                        },
+                        onStopAuditionAudio = { viewModel.stopAuditionAudio() },
+                        onUpdateFraming = { id, z, px, py -> viewModel.updateClipFraming(id, z, px, py) },
+                        onFitFraming = { id -> viewModel.fitClipInFrame(id) },
+                        onResetFraming = { id -> viewModel.resetClipFraming(id) },
+                        onUpdateCaptionTransform = { x, y, sz -> viewModel.updateCaptionTransform(x, y, sz) },
+                        onUpdateCaptionMaxWidth = { wPct -> viewModel.updateCaptionMaxWidth(wPct) },
+                        onUpdateCaptionRotation = { deg -> viewModel.updateCaptionRotation(deg) },
+                        onResetCaptionPosition = { viewModel.resetCaptionPosition() },
+                        onSelectExportQuality = { viewModel.setExportQuality(it) },
+                        onKeepAudioChanged = { viewModel.setKeepClipAudio(it) },
+                        compactFilmoraMode = true,
+                        onCurrentTimeChanged = { playbackTimeMs = it },
+                        selectedWatermarkId = selectedWatermarkId,
+                        onSelectWatermark = { selectedWatermarkId = it },
+                        onUpdateWatermarkTransform = onUpdateWatermarkTransform,
+                        onUpdateWatermarkOpacity = onUpdateWatermarkOpacity,
+                        onUpdateWatermarkRotation = onUpdateWatermarkRotation,
+                        onResetWatermarkPosition = onResetWatermarkPosition,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .weight(0.45f)
+                    )
+
+                    FilmstripTimelineBar(
+                        state = state,
+                        plan = timelinePlan,
+                        currentTimeMs = playbackTimeMs,
+                        isPlaying = isPreviewPlaying,
+                        activeClipId = activeClipId,
+                        onScrubTimeMs = { viewModel.requestSeekTo(it) },
+                        onAddClipsClick = { galleryPickerMode = GalleryPickerMode.MULTI_CLIPS },
+                        onClipTap = { entry, _ -> viewModel.requestSeekTo(entry.startTimeMs) },
+                        onTextTrackClick = {
+                            val seq = (tabletInspectorRequest?.second ?: 0) + 1
+                            tabletInspectorRequest = "script" to seq
+                        },
+                        onAudioTrackClick = {
+                            val seq = (tabletInspectorRequest?.second ?: 0) + 1
+                            val target = if (state.voice.sourceUri != null) "voice_ai" else "audio"
+                            tabletInspectorRequest = target to seq
+                        },
+                        onToggleClipAudio = { viewModel.setKeepClipAudio(!state.exportConfig.keepClipAudio) },
+                        compactHeight = true,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(156.dp)
+                    )
+
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .weight(0.55f),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        ClipsPanel(
+                            state = state,
+                            segments = timelinePlan.segments,
+                            activeClipId = activeClipId,
+                            viewModel = viewModel,
+                            onPickVideos = { galleryPickerMode = GalleryPickerMode.MULTI_CLIPS },
+                            modifier = Modifier
+                                .weight(0.42f)
+                                .fillMaxHeight()
+                        )
+
+                        InspectorPanel(
+                            state = state,
+                            words = timelinePlan.words,
+                            segmentCount = activeSegCount,
+                            viewModel = viewModel,
+                            onPickCustomFont = { fontPickerLauncher.launch(arrayOf("*/*")) },
+                            onPickCustomAudio = { audioPickerLauncher.launch(arrayOf("audio/*")) },
+                            onPickVoiceAudio = { voiceAudioPickerLauncher.launch(arrayOf("audio/*")) },
+                            onPickVoiceVideo = { galleryPickerMode = GalleryPickerMode.VOICE_VIDEO },
+                            externalOpenSectionRequest = tabletInspectorRequest,
+                            externalSelectedWatermarkId = selectedWatermarkId,
+                            onSelectedWatermarkChanged = { selectedWatermarkId = it },
+                            modifier = Modifier
+                                .weight(0.58f)
+                                .fillMaxHeight()
+                        )
+                    }
+                }
             } else {
-                // Filmora-Style Mobile Studio:
-                // Top: Large Interactive Preview Canvas + centered Play/Pause & Video/Text layer strip
+                // 3. Compact Phone Filmora Studio:
+                // Top: Large Interactive Preview Canvas
                 // Bottom (default): Horizontal Multi-Track Filmstrip Timeline + Scrollable Bottom Icon Toolbar
                 // Bottom (tool active): Focused Filmora Tool Drawer ('X' | Title/Sub-Tabs | '✓')
                 val toolOpen = activeFilmoraTool != null
@@ -346,6 +464,7 @@ fun EditorScreen(viewModel: EditorViewModel = viewModel()) {
                         onResetFraming = { id -> viewModel.resetClipFraming(id) },
                         onUpdateCaptionTransform = { x, y, sz -> viewModel.updateCaptionTransform(x, y, sz) },
                         onUpdateCaptionMaxWidth = { wPct -> viewModel.updateCaptionMaxWidth(wPct) },
+                        onUpdateCaptionRotation = { deg -> viewModel.updateCaptionRotation(deg) },
                         onResetCaptionPosition = { viewModel.resetCaptionPosition() },
                         onSelectExportQuality = { viewModel.setExportQuality(it) },
                         onKeepAudioChanged = { viewModel.setKeepClipAudio(it) },
@@ -353,19 +472,10 @@ fun EditorScreen(viewModel: EditorViewModel = viewModel()) {
                         onCurrentTimeChanged = { playbackTimeMs = it },
                         selectedWatermarkId = selectedWatermarkId,
                         onSelectWatermark = { selectedWatermarkId = it },
-                        onUpdateWatermarkTransform = { id, x, y, sz ->
-                            viewModel.updateWatermark(id) { wm ->
-                                wm.copy(posXPercent = x, posYPercent = y, fontSizePx = sz)
-                            }
-                        },
-                        onUpdateWatermarkOpacity = { id, op ->
-                            viewModel.updateWatermark(id) { wm -> wm.copy(opacity = op) }
-                        },
-                        onResetWatermarkPosition = { id ->
-                            viewModel.updateWatermark(id) { wm ->
-                                wm.copy(posXPercent = 50f, posYPercent = 50f, rotationDeg = 0f)
-                            }
-                        },
+                        onUpdateWatermarkTransform = onUpdateWatermarkTransform,
+                        onUpdateWatermarkOpacity = onUpdateWatermarkOpacity,
+                        onUpdateWatermarkRotation = onUpdateWatermarkRotation,
+                        onResetWatermarkPosition = onResetWatermarkPosition,
                         modifier = Modifier
                             .fillMaxWidth()
                             .weight(if (toolOpen) 0.42f else 0.52f)
@@ -547,7 +657,6 @@ fun EditorScreen(viewModel: EditorViewModel = viewModel()) {
     )
 }
 
-@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun EditorTopBar(
     aspectRatio: AspectRatioOption,
@@ -556,6 +665,10 @@ private fun EditorTopBar(
     exportShortSidePx: Int,
     isExporting: Boolean,
     canExport: Boolean,
+    canUndo: Boolean,
+    canRedo: Boolean,
+    onUndo: () -> Unit,
+    onRedo: () -> Unit,
     onSelectAppAccent: (Int) -> Unit,
     onSelectAspectRatio: (AspectRatioOption) -> Unit,
     onCycleExportQuality: () -> Unit,
@@ -595,42 +708,66 @@ private fun EditorTopBar(
                 }
                 Text("CaptionsAPP", color = TextPrimary, fontSize = 14.sp, fontWeight = FontWeight.Bold)
 
-                Spacer(Modifier.width(4.dp))
+                // Single Custom App Accent Color Picker Button (rainbow ring + active accent dot)
+                Box(
+                    modifier = Modifier
+                        .size(26.dp)
+                        .clip(CircleShape)
+                        .border(
+                            width = 2.dp,
+                            brush = Brush.sweepGradient(
+                                listOf(
+                                    Color(0xFFFF4FD8),
+                                    Color(0xFFFFD166),
+                                    Color(0xFF5CE8B5),
+                                    Color(0xFF47E8FF),
+                                    Color(0xFFA77BFF),
+                                    Color(0xFFFF4FD8)
+                                )
+                            ),
+                            shape = CircleShape
+                        )
+                        .padding(3.dp)
+                        .clip(CircleShape)
+                        .background(Color(appAccentArgb))
+                        .clickable { customAccentDialogOpen = true }
+                )
 
-                // 5 quick App Accent Color dots + '+' custom palette picker
+                // Quick Undo / Redo buttons
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    horizontalArrangement = Arrangement.spacedBy(4.dp)
                 ) {
-                    APP_ACCENT_PRESETS.forEach { (_, argb) ->
-                        val active = appAccentArgb == argb
-                        Box(
-                            modifier = Modifier
-                                .size(if (active) 18.dp else 15.dp)
-                                .clip(CircleShape)
-                                .background(Color(argb))
-                                .border(
-                                    width = if (active) 2.dp else 1.dp,
-                                    color = if (active) Color.White else Color.White.copy(alpha = 0.25f),
-                                    shape = CircleShape
-                                )
-                                .clickable { onSelectAppAccent(argb) }
+                    Box(
+                        modifier = Modifier
+                            .size(26.dp)
+                            .clip(RoundedCornerShape(7.dp))
+                            .background(PanelAlt)
+                            .border(1.dp, BorderDark, RoundedCornerShape(7.dp))
+                            .clickable(enabled = canUndo) { onUndo() },
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.Undo,
+                            contentDescription = "Undo",
+                            tint = if (canUndo) TextPrimary else TextMuted.copy(alpha = 0.35f),
+                            modifier = Modifier.size(15.dp)
                         )
                     }
                     Box(
                         modifier = Modifier
-                            .size(18.dp)
-                            .clip(CircleShape)
+                            .size(26.dp)
+                            .clip(RoundedCornerShape(7.dp))
                             .background(PanelAlt)
-                            .border(1.dp, BorderDark, CircleShape)
-                            .clickable { customAccentDialogOpen = true },
+                            .border(1.dp, BorderDark, RoundedCornerShape(7.dp))
+                            .clickable(enabled = canRedo) { onRedo() },
                         contentAlignment = Alignment.Center
                     ) {
                         Icon(
-                            imageVector = Icons.Default.Add,
-                            contentDescription = "More accent colors",
-                            tint = TextMuted,
-                            modifier = Modifier.size(12.dp)
+                            imageVector = Icons.Default.Redo,
+                            contentDescription = "Redo",
+                            tint = if (canRedo) TextPrimary else TextMuted.copy(alpha = 0.35f),
+                            modifier = Modifier.size(15.dp)
                         )
                     }
                 }
@@ -640,7 +777,6 @@ private fun EditorTopBar(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(6.dp)
             ) {
-                // Compact Aspect Ratio Pill
                 Box {
                     Row(
                         modifier = Modifier
@@ -688,7 +824,6 @@ private fun EditorTopBar(
                     }
                 }
 
-                // Quick tap-to-cycle Resolution Pill (720p / 1080p / 4K)
                 Box(
                     modifier = Modifier
                         .clip(RoundedCornerShape(8.dp))
@@ -705,7 +840,6 @@ private fun EditorTopBar(
                     )
                 }
 
-                // Crisp Filmora-style Export Button
                 Button(
                     onClick = onExportClick,
                     enabled = canExport && !isExporting,
@@ -726,45 +860,13 @@ private fun EditorTopBar(
     }
 
     if (customAccentDialogOpen) {
-        val extraAccents = listOf(
-            0xFFF47AD4.toInt(), 0xFFFF4FD8.toInt(), 0xFFFF6B8B.toInt(), 0xFFFF7B54.toInt(),
-            0xFFFFD166.toInt(), 0xFFA3F77B.toInt(), 0xFF5CE8B5.toInt(), 0xFF47E8FF.toInt(),
-            0xFF5AA9FF.toInt(), 0xFFA77BFF.toInt(), 0xFFD98BFF.toInt(), 0xFFFFFFFF.toInt()
-        )
-        AlertDialog(
-            onDismissRequest = { customAccentDialogOpen = false },
-            containerColor = PanelDark,
-            title = { Text("App Accent Color", color = TextPrimary, fontWeight = FontWeight.Bold, fontSize = 16.sp) },
-            text = {
-                FlowRow(
-                    horizontalArrangement = Arrangement.spacedBy(12.dp),
-                    verticalArrangement = Arrangement.spacedBy(12.dp),
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    extraAccents.forEach { argb ->
-                        val selected = appAccentArgb == argb
-                        Box(
-                            modifier = Modifier
-                                .size(34.dp)
-                                .clip(CircleShape)
-                                .background(Color(argb))
-                                .border(
-                                    width = if (selected) 3.dp else 1.dp,
-                                    color = if (selected) Color.White else Color.White.copy(alpha = 0.25f),
-                                    shape = CircleShape
-                                )
-                                .clickable {
-                                    onSelectAppAccent(argb)
-                                    customAccentDialogOpen = false
-                                }
-                        )
-                    }
-                }
-            },
-            confirmButton = {
-                TextButton(onClick = { customAccentDialogOpen = false }) {
-                    Text("Close", color = PinkAccent)
-                }
+        CustomColorPickerDialog(
+            title = "App Accent Color",
+            initialColorArgb = appAccentArgb,
+            onDismiss = { customAccentDialogOpen = false },
+            onConfirm = { argb ->
+                onSelectAppAccent(argb)
+                customAccentDialogOpen = false
             }
         )
     }

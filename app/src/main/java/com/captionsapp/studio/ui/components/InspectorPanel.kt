@@ -180,6 +180,7 @@ fun InspectorPanel(
     var selectedTemplateCategory by remember { mutableStateOf("All") }
     var expandedSectionId by remember { mutableStateOf<String?>(null) }
     var localSelectedWatermarkId by remember { mutableStateOf<String?>(null) }
+    var wmColorPickerTargetId by remember { mutableStateOf<String?>(null) }
     val selectedWatermarkId = externalSelectedWatermarkId ?: localSelectedWatermarkId
     fun selectWatermarkId(id: String?) {
         localSelectedWatermarkId = id
@@ -744,6 +745,30 @@ fun InspectorPanel(
                                         }
                                 )
                             }
+                            Box(
+                                modifier = Modifier
+                                    .size(22.dp)
+                                    .clip(CircleShape)
+                                    .background(PanelDark)
+                                    .border(
+                                        width = 1.5.dp,
+                                        brush = Brush.sweepGradient(
+                                            listOf(
+                                                Color(0xFFFF4FD8),
+                                                Color(0xFFFFD166),
+                                                Color(0xFF5CE8B5),
+                                                Color(0xFF47E8FF),
+                                                Color(0xFFA77BFF),
+                                                Color(0xFFFF4FD8)
+                                            )
+                                        ),
+                                        shape = CircleShape
+                                    )
+                                    .clickable { wmColorPickerTargetId = selectedWm.id },
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Icon(Icons.Default.Add, contentDescription = "Custom tint color", tint = TextPrimary, modifier = Modifier.size(12.dp))
+                            }
                         }
 
                         LabeledSlider(
@@ -786,7 +811,7 @@ fun InspectorPanel(
                             label = "Rotation",
                             valueText = "${selectedWm.rotationDeg.roundToInt()}°",
                             value = selectedWm.rotationDeg,
-                            range = -45f..45f,
+                            range = -180f..180f,
                             onValueChange = { v ->
                                 viewModel.updateWatermark(selectedWm.id) { it.copy(rotationDeg = v) }
                             }
@@ -1670,6 +1695,14 @@ fun InspectorPanel(
                     )
 
                     LabeledSlider(
+                        label = "Caption Rotation",
+                        valueText = "${state.style.rotationDeg.roundToInt()}°",
+                        value = state.style.rotationDeg,
+                        range = -180f..180f,
+                        onValueChange = { viewModel.updateCaptionRotation(it) }
+                    )
+
+                    LabeledSlider(
                         label = "Letter Spacing",
                         valueText = "${"%.2f".format(state.style.letterSpacingEm)}em",
                         value = state.style.letterSpacingEm,
@@ -1716,6 +1749,23 @@ fun InspectorPanel(
                 }
                 Spacer(Modifier.height(8.dp))
             }
+        }
+    }
+
+    wmColorPickerTargetId?.let { targetId ->
+        val wmNow = state.watermarks.firstOrNull { it.id == targetId }
+        if (wmNow != null) {
+            CustomColorPickerDialog(
+                title = "Watermark Custom Color",
+                initialColorArgb = wmNow.colorArgb,
+                onDismiss = { wmColorPickerTargetId = null },
+                onConfirm = { argb ->
+                    viewModel.updateWatermark(targetId) { it.copy(colorArgb = argb) }
+                    wmColorPickerTargetId = null
+                }
+            )
+        } else {
+            wmColorPickerTargetId = null
         }
     }
 

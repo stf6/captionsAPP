@@ -1127,6 +1127,7 @@ data class CaptionStyle(
     val posXPercent: Float = 50f,
     val posYPercent: Float = 50f,
     val maxWidthPercent: Float = 84f,
+    val rotationDeg: Float = 0f,
     val shadowStrength: Float = 35f,
     val letterSpacingEm: Float = -0.01f,
     val popAnim: Boolean = false,

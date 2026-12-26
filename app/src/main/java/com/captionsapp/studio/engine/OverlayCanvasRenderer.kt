@@ -56,7 +56,8 @@ object OverlayCanvasRenderer {
         val left: Float,
         val top: Float,
         val right: Float,
-        val bottom: Float
+        val bottom: Float,
+        val rotationDeg: Float = 0f
     ) {
         val width: Float get() = (right - left).coerceAtLeast(1f)
         val height: Float get() = (bottom - top).coerceAtLeast(1f)
@@ -551,7 +552,8 @@ object OverlayCanvasRenderer {
             left = centerX - customBoxHalfW,
             top = centerY - scaledHalfTextH - padBoxY,
             right = centerX + customBoxHalfW,
-            bottom = centerY + scaledHalfTextH + padBoxY
+            bottom = centerY + scaledHalfTextH + padBoxY,
+            rotationDeg = captionStyle.rotationDeg
         )
 
         var blockScale = 1f
@@ -620,6 +622,9 @@ object OverlayCanvasRenderer {
 
         canvas.save()
         canvas.translate(centerX + blockOffsetX, centerY + blockOffsetY)
+        if (captionStyle.rotationDeg != 0f) {
+            canvas.rotate(captionStyle.rotationDeg)
+        }
         val totalScale = fitScale * blockScale
         if (totalScale != 1f) {
             canvas.scale(totalScale, totalScale)
@@ -1513,6 +1518,7 @@ object OverlayCanvasRenderer {
                 posXPercent = effectivePosX,
                 posYPercent = effectivePosY,
                 maxWidthPercent = 88f,
+                rotationDeg = 0f,
                 popAnim = false,
                 dimBackground = false,
                 designStyle = watermark.designStyle,
@@ -1541,18 +1547,14 @@ object OverlayCanvasRenderer {
 
             val halfW = (rawBounds.width * animScale) * 0.5f
             val halfH = (rawBounds.height * animScale) * 0.5f
-            val rad = totalRot * PI / 180.0
-            val c = abs(cos(rad).toFloat())
-            val s = abs(sin(rad).toFloat())
-            val boxHalfW = halfW * c + halfH * s
-            val boxHalfH = halfW * s + halfH * c
             val cx = rawBounds.centerX + animDx
             val cy = rawBounds.centerY + animDy
             return CaptionBounds(
-                left = cx - boxHalfW,
-                top = cy - boxHalfH,
-                right = cx + boxHalfW,
-                bottom = cy + boxHalfH
+                left = cx - halfW,
+                top = cy - halfH,
+                right = cx + halfW,
+                bottom = cy + halfH,
+                rotationDeg = totalRot
             )
         } finally {
             canvas.restoreToCount(saveCount)

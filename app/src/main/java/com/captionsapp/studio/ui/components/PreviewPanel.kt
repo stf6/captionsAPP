@@ -15,6 +15,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.calculatePan
+import androidx.compose.foundation.gestures.calculateRotation
 import androidx.compose.foundation.gestures.calculateZoom
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -64,6 +65,7 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.drawscope.rotate
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.nativeCanvas
 import androidx.compose.ui.input.pointer.pointerInput
@@ -114,7 +116,11 @@ import com.captionsapp.studio.ui.theme.PinkAccent
 import com.captionsapp.studio.ui.theme.TextMuted
 import com.captionsapp.studio.ui.theme.TextPrimary
 import kotlinx.coroutines.delay
+import kotlin.math.PI
 import kotlin.math.abs
+import kotlin.math.atan2
+import kotlin.math.cos
+import kotlin.math.sin
 import kotlin.math.hypot
 import kotlin.math.max
 import kotlin.math.roundToInt
@@ -131,9 +137,11 @@ private enum class ActiveGestureMode {
     DRAG_TEXT,
     RESIZE_TEXT,
     RESIZE_TEXT_WIDTH,
+    ROTATE_TEXT,
     TAP_RESET_TEXT,
     DRAG_WATERMARK,
     RESIZE_WATERMARK,
+    ROTATE_WATERMARK,
     TAP_RESET_WATERMARK,
     TAP_OUTSIDE_TEXT
 }
@@ -174,6 +182,8 @@ fun PreviewPanel(
     onSelectWatermark: (String?) -> Unit = {},
     onUpdateWatermarkTransform: (id: String, posXPercent: Float, posYPercent: Float, fontSizePx: Float) -> Unit = { _, _, _, _ -> },
     onUpdateWatermarkOpacity: (id: String, opacity: Float) -> Unit = { _, _ -> },
+    onUpdateCaptionRotation: (Float) -> Unit = {},
+    onUpdateWatermarkRotation: (id: String, rotationDeg: Float) -> Unit = { _, _ -> },
     onResetWatermarkPosition: (id: String) -> Unit = {}
 ) {
     val context = LocalContext.current
@@ -203,6 +213,7 @@ fun PreviewPanel(
     var isAdjustingLayer by remember { mutableStateOf(false) }
     var snappedCenterX by remember { mutableStateOf(false) }
     var snappedCenterY by remember { mutableStateOf(false) }
+    var snappedAngle by remember { mutableStateOf(false) }
     var lastGestureAtMs by remember { mutableLongStateOf(0L) }
 
     LaunchedEffect(lastGestureAtMs) {
@@ -770,6 +781,8 @@ fun PreviewPanel(
     val latestSelectedWatermarkId by rememberUpdatedState(selectedWatermarkId)
     val latestOnSelectWatermark by rememberUpdatedState(onSelectWatermark)
     val latestOnUpdateWatermarkTransform by rememberUpdatedState(onUpdateWatermarkTransform)
+    val latestOnUpdateCaptionRotation by rememberUpdatedState(onUpdateCaptionRotation)
+    val latestOnUpdateWatermarkRotation by rememberUpdatedState(onUpdateWatermarkRotation)
     val latestOnResetWatermarkPosition by rememberUpdatedState(onResetWatermarkPosition)
 
     val enabledWatermarks = remember(state.watermarks) {
@@ -878,54 +891,75 @@ fun PreviewPanel(
                                 val firstDown = awaitFirstDown(requireUnconsumed = false)
                                 val downPos = firstDown.position
                                 val bounds = captionBoundsHolder.bounds
+                                val localTextDown = if (bounds != null) {
+                                    unrotatePoint(downPos, bounds.centerX, bounds.centerY, bounds.rotationDeg)
+                                } else {
+                                    downPos
+                                }
                                 val wmBoundsMap = watermarkBoundsHolder.boundsById
                                 val enabledWmsNow = latestWatermarks.filter { it.enabled && it.text.isNotBlank() }
                                 val currentWmNow = enabledWmsNow.firstOrNull { it.id == latestSelectedWatermarkId }
                                     ?: enabledWmsNow.firstOrNull()
                                 val currentWmBounds = currentWmNow?.let { wmBoundsMap[it.id] }
+                                val localWmDown = if (currentWmBounds != null) {
+                                    unrotatePoint(downPos, currentWmBounds.centerX, currentWmBounds.centerY, currentWmBounds.rotationDeg)
+                                } else {
+                                    downPos
+                                }
+
+                                val hitWmRotateHandle = !latestIsPlaying &&
+                                    latestEditLayer == PreviewEditLayer.WATERMARK &&
+                                    currentWmBounds != null &&
+                                    hypot(localWmDown.x - currentWmBounds.right, localWmDown.y - currentWmBounds.top) <= handleHitRadiusPx
 
                                 val hitWmResizeHandle = !latestIsPlaying &&
                                     latestEditLayer == PreviewEditLayer.WATERMARK &&
                                     currentWmBounds != null &&
-                                    hypot(downPos.x - currentWmBounds.right, downPos.y - currentWmBounds.bottom) <= handleHitRadiusPx
+                                    hypot(localWmDown.x - currentWmBounds.right, localWmDown.y - currentWmBounds.bottom) <= handleHitRadiusPx
 
                                 val hitWmResetHandle = !latestIsPlaying &&
                                     latestEditLayer == PreviewEditLayer.WATERMARK &&
                                     currentWmBounds != null &&
-                                    hypot(downPos.x - currentWmBounds.left, downPos.y - currentWmBounds.top) <= handleHitRadiusPx
+                                    hypot(localWmDown.x - currentWmBounds.left, localWmDown.y - currentWmBounds.top) <= handleHitRadiusPx
+
+                                val hitRotateHandle = !latestIsPlaying &&
+                                    latestEditLayer == PreviewEditLayer.TEXT &&
+                                    bounds != null &&
+                                    hypot(localTextDown.x - bounds.right, localTextDown.y - bounds.top) <= handleHitRadiusPx
 
                                 val hitResizeHandle = !latestIsPlaying &&
                                     latestEditLayer == PreviewEditLayer.TEXT &&
                                     bounds != null &&
-                                    hypot(downPos.x - bounds.right, downPos.y - bounds.bottom) <= handleHitRadiusPx
+                                    hypot(localTextDown.x - bounds.right, localTextDown.y - bounds.bottom) <= handleHitRadiusPx
 
                                 val hitResetHandle = !latestIsPlaying &&
                                     latestEditLayer == PreviewEditLayer.TEXT &&
                                     bounds != null &&
-                                    hypot(downPos.x - bounds.left, downPos.y - bounds.top) <= handleHitRadiusPx
+                                    hypot(localTextDown.x - bounds.left, localTextDown.y - bounds.top) <= handleHitRadiusPx
 
                                 val hitRightSideHandle = !latestIsPlaying &&
                                     latestEditLayer == PreviewEditLayer.TEXT &&
                                     bounds != null &&
-                                    hypot(downPos.x - bounds.right, downPos.y - bounds.centerY) <= handleHitRadiusPx
+                                    hypot(localTextDown.x - bounds.right, localTextDown.y - bounds.centerY) <= handleHitRadiusPx
 
                                 val hitLeftSideHandle = !latestIsPlaying &&
                                     latestEditLayer == PreviewEditLayer.TEXT &&
                                     bounds != null &&
-                                    hypot(downPos.x - bounds.left, downPos.y - bounds.centerY) <= handleHitRadiusPx
+                                    hypot(localTextDown.x - bounds.left, localTextDown.y - bounds.centerY) <= handleHitRadiusPx
 
                                 val hitWatermarkItem = enabledWmsNow.asReversed().firstOrNull { wm ->
                                     val wb = wmBoundsMap[wm.id] ?: return@firstOrNull false
-                                    downPos.x in (wb.left - textBoxSlopPx)..(wb.right + textBoxSlopPx) &&
-                                        downPos.y in (wb.top - textBoxSlopPx)..(wb.bottom + textBoxSlopPx)
+                                    val lp = unrotatePoint(downPos, wb.centerX, wb.centerY, wb.rotationDeg)
+                                    lp.x in (wb.left - textBoxSlopPx)..(wb.right + textBoxSlopPx) &&
+                                        lp.y in (wb.top - textBoxSlopPx)..(wb.bottom + textBoxSlopPx)
                                 }
 
                                 val hitTextBox = bounds != null &&
-                                    downPos.x in (bounds.left - textBoxSlopPx)..(bounds.right + textBoxSlopPx) &&
-                                    downPos.y in (bounds.top - textBoxSlopPx)..(bounds.bottom + textBoxSlopPx)
+                                    localTextDown.x in (bounds.left - textBoxSlopPx)..(bounds.right + textBoxSlopPx) &&
+                                    localTextDown.y in (bounds.top - textBoxSlopPx)..(bounds.bottom + textBoxSlopPx)
 
                                 val targetWmForGesture = when {
-                                    hitWmResizeHandle || hitWmResetHandle -> currentWmNow
+                                    hitWmRotateHandle || hitWmResizeHandle || hitWmResetHandle -> currentWmNow
                                     hitWatermarkItem != null -> hitWatermarkItem
                                     latestEditLayer == PreviewEditLayer.WATERMARK -> currentWmNow
                                     else -> null
@@ -933,8 +967,10 @@ fun PreviewPanel(
                                 val targetWmBounds = targetWmForGesture?.let { wmBoundsMap[it.id] }
 
                                 val gestureMode = when {
+                                    hitWmRotateHandle && targetWmForGesture != null -> ActiveGestureMode.ROTATE_WATERMARK
                                     hitWmResizeHandle && targetWmForGesture != null -> ActiveGestureMode.RESIZE_WATERMARK
                                     hitWmResetHandle && targetWmForGesture != null -> ActiveGestureMode.TAP_RESET_WATERMARK
+                                    hitRotateHandle -> ActiveGestureMode.ROTATE_TEXT
                                     hitResizeHandle -> ActiveGestureMode.RESIZE_TEXT
                                     hitRightSideHandle || hitLeftSideHandle -> ActiveGestureMode.RESIZE_TEXT_WIDTH
                                     hitResetHandle -> ActiveGestureMode.TAP_RESET_TEXT
@@ -957,16 +993,20 @@ fun PreviewPanel(
                                 var rawTextX = startStyle.posXPercent
                                 var rawTextY = startStyle.posYPercent
                                 var rawTextSize = startStyle.fontSizePx
+                                var rawTextRot = startStyle.rotationDeg
                                 val resizeCenterX = bounds?.centerX ?: (latestFrameW / 2f)
                                 val resizeCenterY = bounds?.centerY ?: (latestFrameH / 2f)
                                 val resizeStartDist = hypot(downPos.x - resizeCenterX, downPos.y - resizeCenterY).coerceAtLeast(24f)
+                                val textStartPointerAngle = Math.toDegrees(atan2((downPos.y - resizeCenterY).toDouble(), (downPos.x - resizeCenterX).toDouble())).toFloat()
 
                                 var rawWmX = targetWmForGesture?.posXPercent ?: 50f
                                 var rawWmY = targetWmForGesture?.posYPercent ?: 14f
                                 var rawWmSize = targetWmForGesture?.fontSizePx ?: 56f
+                                var rawWmRot = targetWmForGesture?.rotationDeg ?: 0f
                                 val wmResizeCenterX = targetWmBounds?.centerX ?: (latestFrameW / 2f)
                                 val wmResizeCenterY = targetWmBounds?.centerY ?: (latestFrameH / 2f)
                                 val wmResizeStartDist = hypot(downPos.x - wmResizeCenterX, downPos.y - wmResizeCenterY).coerceAtLeast(20f)
+                                val wmStartPointerAngle = Math.toDegrees(atan2((downPos.y - wmResizeCenterY).toDouble(), (downPos.x - wmResizeCenterX).toDouble())).toFloat()
 
                                 var rawVidPanX = startClip?.panX ?: 0f
                                 var rawVidPanY = startClip?.panY ?: 0f
@@ -982,6 +1022,7 @@ fun PreviewPanel(
 
                                     val pan = event.calculatePan()
                                     val zoom = event.calculateZoom()
+                                    val twist = event.calculateRotation()
                                     totalDragDist += hypot(pan.x, pan.y)
 
                                     if (activeMode == ActiveGestureMode.TAP_OUTSIDE_TEXT &&
@@ -995,6 +1036,37 @@ fun PreviewPanel(
                                     }
 
                                     when (activeMode) {
+                                        ActiveGestureMode.ROTATE_WATERMARK -> {
+                                            val wm = targetWmForGesture
+                                            if (wm != null) {
+                                                val curPos = pressedChanges.first().position
+                                                val curAng = Math.toDegrees(atan2((curPos.y - wmResizeCenterY).toDouble(), (curPos.x - wmResizeCenterX).toDouble())).toFloat()
+                                                val (outDeg, didSnap) = snapAngleDeg(rawWmRot + (curAng - wmStartPointerAngle))
+                                                if (didSnap && !snappedAngle) {
+                                                    try { hostView.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK) } catch (_: Throwable) {}
+                                                }
+                                                snappedAngle = didSnap
+                                                isAdjustingLayer = true
+                                                lastGestureAtMs = System.currentTimeMillis()
+                                                latestOnUpdateWatermarkRotation(wm.id, outDeg)
+                                                event.changes.forEach { if (it.positionChanged()) it.consume() }
+                                            }
+                                        }
+
+                                        ActiveGestureMode.ROTATE_TEXT -> {
+                                            val curPos = pressedChanges.first().position
+                                            val curAng = Math.toDegrees(atan2((curPos.y - resizeCenterY).toDouble(), (curPos.x - resizeCenterX).toDouble())).toFloat()
+                                            val (outDeg, didSnap) = snapAngleDeg(rawTextRot + (curAng - textStartPointerAngle))
+                                            if (didSnap && !snappedAngle) {
+                                                try { hostView.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK) } catch (_: Throwable) {}
+                                            }
+                                            snappedAngle = didSnap
+                                            isAdjustingLayer = true
+                                            lastGestureAtMs = System.currentTimeMillis()
+                                            latestOnUpdateCaptionRotation(outDeg)
+                                            event.changes.forEach { if (it.positionChanged()) it.consume() }
+                                        }
+
                                         ActiveGestureMode.RESIZE_WATERMARK -> {
                                             val wm = targetWmForGesture
                                             if (wm != null) {
@@ -1010,7 +1082,7 @@ fun PreviewPanel(
 
                                         ActiveGestureMode.DRAG_WATERMARK -> {
                                             val wm = targetWmForGesture
-                                            if (wm != null && (pan != Offset.Zero || abs(zoom - 1f) > 0.002f)) {
+                                            if (wm != null && (pan != Offset.Zero || abs(zoom - 1f) > 0.002f || abs(twist) > 0.25f)) {
                                                 isAdjustingLayer = true
                                                 lastGestureAtMs = System.currentTimeMillis()
 
@@ -1032,6 +1104,15 @@ fun PreviewPanel(
                                                 val outX = if (hitCenterX) 50f else rawWmX
                                                 val outY = if (hitCenterY) 50f else rawWmY
                                                 latestOnUpdateWatermarkTransform(wm.id, outX, outY, rawWmSize)
+                                                if (abs(twist) > 0.25f) {
+                                                    rawWmRot += twist
+                                                    val (outDeg, didSnap) = snapAngleDeg(rawWmRot)
+                                                    if (didSnap && !snappedAngle) {
+                                                        try { hostView.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK) } catch (_: Throwable) {}
+                                                    }
+                                                    snappedAngle = didSnap
+                                                    latestOnUpdateWatermarkRotation(wm.id, outDeg)
+                                                }
                                                 event.changes.forEach { if (it.positionChanged()) it.consume() }
                                             }
                                         }
@@ -1057,7 +1138,7 @@ fun PreviewPanel(
                                         }
 
                                         ActiveGestureMode.DRAG_TEXT -> {
-                                            if (pan != Offset.Zero || abs(zoom - 1f) > 0.002f) {
+                                            if (pan != Offset.Zero || abs(zoom - 1f) > 0.002f || abs(twist) > 0.25f) {
                                                 isAdjustingLayer = true
                                                 lastGestureAtMs = System.currentTimeMillis()
 
@@ -1079,6 +1160,15 @@ fun PreviewPanel(
                                                 val outX = if (hitCenterX) 50f else rawTextX
                                                 val outY = if (hitCenterY) 50f else rawTextY
                                                 latestOnUpdateCaptionTransform(outX, outY, rawTextSize)
+                                                if (abs(twist) > 0.25f) {
+                                                    rawTextRot += twist
+                                                    val (outDeg, didSnap) = snapAngleDeg(rawTextRot)
+                                                    if (didSnap && !snappedAngle) {
+                                                        try { hostView.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK) } catch (_: Throwable) {}
+                                                    }
+                                                    snappedAngle = didSnap
+                                                    latestOnUpdateCaptionRotation(outDeg)
+                                                }
                                                 event.changes.forEach { if (it.positionChanged()) it.consume() }
                                             }
                                         }
@@ -1119,6 +1209,7 @@ fun PreviewPanel(
                                     }
                                 } while (event.changes.any { it.pressed })
 
+                                snappedAngle = false
                                 if (totalDragDist < 10f) {
                                     when (activeMode) {
                                         ActiveGestureMode.TAP_RESET_TEXT -> {
@@ -1412,6 +1503,10 @@ fun PreviewPanel(
                         }
 
                         if (editLayer == PreviewEditLayer.TEXT && !isPlaying && drawnBounds != null) {
+                            rotate(
+                                degrees = drawnBounds.rotationDeg,
+                                pivot = Offset(drawnBounds.centerX, drawnBounds.centerY)
+                            ) {
                             val boxColor = Color(0xFF9CEBFF)
                             val rad = 8.dp.toPx()
                             drawRoundRect(
@@ -1515,6 +1610,44 @@ fun PreviewPanel(
                                 strokeWidth = arrowStroke,
                                 cap = StrokeCap.Round
                             )
+
+                            // Top-Right Rotation Handle (↻)
+                            val rotCenter = Offset(drawnBounds.right, drawnBounds.top)
+                            val rRot = 11.dp.toPx()
+                            drawCircle(color = Color(0xF014141C), radius = rRot, center = rotCenter)
+                            drawCircle(
+                                color = boxColor,
+                                radius = rRot,
+                                center = rotCenter,
+                                style = Stroke(width = 1.5.dp.toPx())
+                            )
+                            val arcR = 4.6.dp.toPx()
+                            drawArc(
+                                color = Color.White,
+                                startAngle = -60f,
+                                sweepAngle = 250f,
+                                useCenter = false,
+                                topLeft = Offset(rotCenter.x - arcR, rotCenter.y - arcR),
+                                size = Size(arcR * 2f, arcR * 2f),
+                                style = Stroke(width = 1.5.dp.toPx(), cap = StrokeCap.Round)
+                            )
+                            val tipX = rotCenter.x + arcR * 0.52f
+                            val tipY = rotCenter.y - arcR * 0.86f
+                            drawLine(
+                                color = Color.White,
+                                start = Offset(tipX, tipY),
+                                end = Offset(tipX - 3.dp.toPx(), tipY - 0.8.dp.toPx()),
+                                strokeWidth = 1.5.dp.toPx(),
+                                cap = StrokeCap.Round
+                            )
+                            drawLine(
+                                color = Color.White,
+                                start = Offset(tipX, tipY),
+                                end = Offset(tipX + 0.8.dp.toPx(), tipY + 3.dp.toPx()),
+                                strokeWidth = 1.5.dp.toPx(),
+                                cap = StrokeCap.Round
+                            )
+                            }
                         }
 
                         val selectedWmBounds = if (editLayer == PreviewEditLayer.WATERMARK && !isPlaying) {
@@ -1522,6 +1655,10 @@ fun PreviewPanel(
                         } else null
 
                         if (selectedWmBounds != null) {
+                            rotate(
+                                degrees = selectedWmBounds.rotationDeg,
+                                pivot = Offset(selectedWmBounds.centerX, selectedWmBounds.centerY)
+                            ) {
                             val wmBoxColor = Color(0xFFFFD166)
                             val rad = 8.dp.toPx()
                             drawRoundRect(
@@ -1605,6 +1742,44 @@ fun PreviewPanel(
                                 strokeWidth = arrowStroke,
                                 cap = StrokeCap.Round
                             )
+
+                            // Top-Right Watermark Rotation Handle (↻)
+                            val rotCenter = Offset(selectedWmBounds.right, selectedWmBounds.top)
+                            val rRot = 11.dp.toPx()
+                            drawCircle(color = Color(0xF014141C), radius = rRot, center = rotCenter)
+                            drawCircle(
+                                color = wmBoxColor,
+                                radius = rRot,
+                                center = rotCenter,
+                                style = Stroke(width = 1.5.dp.toPx())
+                            )
+                            val arcR = 4.6.dp.toPx()
+                            drawArc(
+                                color = wmBoxColor,
+                                startAngle = -60f,
+                                sweepAngle = 250f,
+                                useCenter = false,
+                                topLeft = Offset(rotCenter.x - arcR, rotCenter.y - arcR),
+                                size = Size(arcR * 2f, arcR * 2f),
+                                style = Stroke(width = 1.5.dp.toPx(), cap = StrokeCap.Round)
+                            )
+                            val tipX = rotCenter.x + arcR * 0.52f
+                            val tipY = rotCenter.y - arcR * 0.86f
+                            drawLine(
+                                color = wmBoxColor,
+                                start = Offset(tipX, tipY),
+                                end = Offset(tipX - 3.dp.toPx(), tipY - 0.8.dp.toPx()),
+                                strokeWidth = 1.5.dp.toPx(),
+                                cap = StrokeCap.Round
+                            )
+                            drawLine(
+                                color = wmBoxColor,
+                                start = Offset(tipX, tipY),
+                                end = Offset(tipX + 0.8.dp.toPx(), tipY + 3.dp.toPx()),
+                                strokeWidth = 1.5.dp.toPx(),
+                                cap = StrokeCap.Round
+                            )
+                            }
                         }
 
                         if (isAdjustingLayer) {
@@ -1632,7 +1807,7 @@ fun PreviewPanel(
 
             // Interactive Layer, Framing & Transport Bar
             val textModified =
-                abs(state.style.posXPercent - 50f) > 0.5f || abs(state.style.posYPercent - 50f) > 0.5f
+                abs(state.style.posXPercent - 50f) > 0.5f || abs(state.style.posYPercent - 50f) > 0.5f || abs(state.style.rotationDeg) > 0.5f
             val videoModified = activeClip != null &&
                 (abs(activeClip.zoom - 1f) > 0.02f || abs(activeClip.panX) > 0.01f || abs(activeClip.panY) > 0.01f)
 
@@ -1683,9 +1858,21 @@ fun PreviewPanel(
                                 }
                             }
                         }
+                        val activeAngleDeg = when (editLayer) {
+                            PreviewEditLayer.TEXT -> state.style.rotationDeg
+                            PreviewEditLayer.WATERMARK -> activeSelectedWatermark?.rotationDeg ?: 0f
+                            else -> 0f
+                        }
                         if (snappedCenterX || snappedCenterY) {
                             Text(
                                 text = if (snappedCenterX && snappedCenterY) "Center ✓" else "Snap ✓",
+                                color = PinkAccent,
+                                fontSize = 9.sp,
+                                fontWeight = FontWeight.Bold
+                            )
+                        } else if (snappedAngle || abs(activeAngleDeg) >= 1f) {
+                            Text(
+                                text = "${activeAngleDeg.roundToInt()}°${if (snappedAngle) " ✓" else ""}",
                                 color = PinkAccent,
                                 fontSize = 9.sp,
                                 fontWeight = FontWeight.Bold
@@ -2002,4 +2189,27 @@ private fun FramingChip(
             fontWeight = FontWeight.Bold
         )
     }
+}
+
+
+private fun unrotatePoint(p: Offset, cx: Float, cy: Float, deg: Float): Offset {
+    if (abs(deg) < 0.01f) return p
+    val rad = -deg * PI / 180.0
+    val c = cos(rad).toFloat()
+    val s = sin(rad).toFloat()
+    val dx = p.x - cx
+    val dy = p.y - cy
+    return Offset(cx + dx * c - dy * s, cy + dx * s + dy * c)
+}
+
+private fun snapAngleDeg(rawDeg: Float): Pair<Float, Boolean> {
+    var norm = ((rawDeg + 180f) % 360f + 360f) % 360f - 180f
+    val snapTargets = floatArrayOf(0f, 45f, -45f, 90f, -90f, 180f, -180f)
+    for (target in snapTargets) {
+        if (abs(norm - target) <= 3.5f) {
+            norm = if (target == -180f) 180f else target
+            return norm to true
+        }
+    }
+    return norm to false
 }

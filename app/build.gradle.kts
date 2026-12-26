@@ -12,8 +12,8 @@ android {
         applicationId = "com.captionsapp.studio"
         minSdk = 26
         targetSdk = 35
-        versionCode = 19
-        versionName = "0.8.8-watermark-drag-opacity"
+        versionCode = 20
+        versionName = "0.9.0-rotate-picker-portrait"
 
         ndk {
             abiFilters += listOf("arm64-v8a")
