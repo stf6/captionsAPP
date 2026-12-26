@@ -1,0 +1,597 @@
+package com.captionsapp.studio.ui.components
+
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.Checkbox
+import androidx.compose.material3.CheckboxDefaults
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.OutlinedTextFieldDefaults
+import androidx.compose.material3.Slider
+import androidx.compose.material3.SliderDefaults
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
+import androidx.compose.material3.SwitchDefaults
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import com.captionsapp.studio.model.COLOR_PINK_ARGB
+import com.captionsapp.studio.model.COLOR_WHITE_ARGB
+import com.captionsapp.studio.model.EditorUiState
+import com.captionsapp.studio.model.FocusMode
+import com.captionsapp.studio.model.PaintMode
+import com.captionsapp.studio.model.SplitMode
+import com.captionsapp.studio.model.StyledWord
+import com.captionsapp.studio.model.TextCaseMode
+import com.captionsapp.studio.model.TransitionType
+import com.captionsapp.studio.ui.theme.BgDark
+import com.captionsapp.studio.ui.theme.BorderDark
+import com.captionsapp.studio.ui.theme.PanelAlt
+import com.captionsapp.studio.ui.theme.PanelDark
+import com.captionsapp.studio.ui.theme.PinkAccent
+import com.captionsapp.studio.ui.theme.TextMuted
+import com.captionsapp.studio.ui.theme.TextPrimary
+import com.captionsapp.studio.viewmodel.EditorViewModel
+import kotlin.math.roundToInt
+import kotlin.math.roundToLong
+
+private val PALETTE_COLORS: List<Int> = listOf(
+    COLOR_WHITE_ARGB,
+    COLOR_PINK_ARGB,
+    0xFFFF9EE5.toInt(),
+    0xFFFFE066.toInt(),
+    0xFF7EE8FA.toInt(),
+    0xFFB98BFF.toInt(),
+    0xFFFF7B7B.toInt(),
+    0xFF7FFFD4.toInt()
+)
+
+private val QUICK_EMOJIS: List<String> = listOf(
+    "\uD83C\uDF00", // 🌀
+    "\u2728",       // ✨
+    "\uD83D\uDC96", // 💖
+    "\uD83D\uDC97", // 💗
+    "\uD83C\uDF38", // 🌸
+    "\uD83D\uDC41\uFE0F", // 👁️
+    "\uD83D\uDD2E", // 🔮
+    "\uD83D\uDCAB", // 💫
+    "\uD83E\uDD8B", // 🦋
+    "\uD83C\uDF19", // 🌙
+    "\uD83D\uDC8E", // 💎
+    "\uD83E\uDEE7"  // 🫧
+)
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+fun InspectorPanel(
+    state: EditorUiState,
+    words: List<StyledWord>,
+    segmentCount: Int,
+    viewModel: EditorViewModel,
+    onPickCustomFont: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    Surface(
+        modifier = modifier,
+        color = PanelDark,
+        shape = RoundedCornerShape(14.dp),
+        border = BorderStroke(1.dp, BorderDark)
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(14.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            // Header
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = "2. CAPTIONS & FX",
+                    color = TextPrimary,
+                    fontSize = 13.sp,
+                    fontWeight = FontWeight.Bold,
+                    letterSpacing = 0.8.sp
+                )
+                BadgePill("$segmentCount segments")
+            }
+
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .weight(1f)
+                    .verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                // 1. Caption Text Input
+                SectionCard(title = "Caption Script") {
+                    OutlinedTextField(
+                        value = state.captionText,
+                        onValueChange = { viewModel.setCaptionText(it) },
+                        placeholder = { Text("Paste your entire caption here…", fontSize = 12.sp, color = TextMuted) },
+                        textStyle = TextStyle(color = TextPrimary, fontSize = 13.sp, lineHeight = 18.sp),
+                        minLines = 3,
+                        maxLines = 5,
+                        colors = OutlinedTextFieldDefaults.colors(
+                            focusedBorderColor = PinkAccent,
+                            unfocusedBorderColor = BorderDark,
+                            focusedContainerColor = BgDark,
+                            unfocusedContainerColor = BgDark
+                        ),
+                        shape = RoundedCornerShape(8.dp),
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    Text(
+                        text = "Tip: wrap *word* for pink or _word_ for italic, or tap any word below.",
+                        color = TextMuted,
+                        fontSize = 10.sp
+                    )
+
+                    Text("Words per clip", color = TextMuted, fontSize = 11.sp)
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        SplitMode.entries.forEach { mode ->
+                            SelectablePill(
+                                label = mode.label,
+                                selected = state.splitMode == mode,
+                                onClick = { viewModel.setSplitMode(mode) }
+                            )
+                        }
+                    }
+
+                    Text("Casing", color = TextMuted, fontSize = 11.sp)
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        TextCaseMode.entries.forEach { cMode ->
+                            SelectablePill(
+                                label = cMode.label,
+                                selected = state.textCase == cMode,
+                                onClick = { viewModel.setTextCase(cMode) }
+                            )
+                        }
+                    }
+                }
+
+                // 2. Per-Word Color Styling
+                SectionCard(title = "Word Colors (Tap any word)") {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            SelectablePill(
+                                label = "Toggle Pink",
+                                selected = state.paintMode == PaintMode.TOGGLE_ACCENT,
+                                onClick = { viewModel.setPaintMode(PaintMode.TOGGLE_ACCENT) }
+                            )
+                            SelectablePill(
+                                label = "Paint Brush",
+                                selected = state.paintMode == PaintMode.BRUSH,
+                                onClick = { viewModel.setPaintMode(PaintMode.BRUSH) }
+                            )
+                        }
+                        Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                            CompactGhostButton("White") { viewModel.setAllWordsWhite() }
+                            CompactGhostButton("Alt Pink") { viewModel.setAlternateWordsPink() }
+                        }
+                    }
+
+                    // Color swatches
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        PALETTE_COLORS.forEach { argb ->
+                            val isSelected = state.paintMode == PaintMode.BRUSH && state.brushColorArgb == argb
+                            ColorSwatchDot(
+                                colorArgb = argb,
+                                selected = isSelected,
+                                onClick = { viewModel.selectBrushColor(argb) }
+                            )
+                        }
+                    }
+
+                    // Word chips
+                    if (words.isEmpty()) {
+                        Text("Type or paste text above to style words.", color = TextMuted, fontSize = 11.sp)
+                    } else {
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            words.forEach { word ->
+                                Row(
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(7.dp))
+                                        .background(BgDark)
+                                        .border(1.dp, BorderDark, RoundedCornerShape(7.dp))
+                                        .clickable { viewModel.onWordChipClick(word.index, word.segmentIndex) }
+                                        .padding(horizontal = 8.dp, vertical = 5.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(5.dp)
+                                ) {
+                                    Box(
+                                        modifier = Modifier
+                                            .size(8.dp)
+                                            .clip(CircleShape)
+                                            .background(Color(word.colorArgb))
+                                    )
+                                    Text(
+                                        text = word.displayText,
+                                        color = Color(word.colorArgb),
+                                        fontSize = 12.sp,
+                                        fontWeight = FontWeight.Medium
+                                    )
+                                    Text(
+                                        text = "#${word.segmentIndex + 1}",
+                                        color = TextMuted,
+                                        fontSize = 9.sp
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+
+                // 3. Center Focus Point (iOS Style Emoji / Dot / Ring)
+                SectionCard(title = "Center Focus Point (iOS Emoji)") {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text("Enable Center Focus", color = TextPrimary, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                            Text("Captions automatically run below it", color = TextMuted, fontSize = 10.sp)
+                        }
+                        Switch(
+                            checked = state.focus.enabled,
+                            onCheckedChange = { viewModel.setFocusEnabled(it) },
+                            colors = SwitchDefaults.colors(checkedThumbColor = Color(0xFF130B12), checkedTrackColor = PinkAccent)
+                        )
+                    }
+
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        FocusMode.entries.forEach { fMode ->
+                            SelectablePill(
+                                label = fMode.label,
+                                selected = state.focus.mode == fMode,
+                                onClick = { viewModel.setFocusMode(fMode) }
+                            )
+                        }
+                    }
+
+                    if (state.focus.mode == FocusMode.EMOJI) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Text("Custom Emoji:", color = TextMuted, fontSize = 11.sp)
+                            OutlinedTextField(
+                                value = state.focus.emoji,
+                                onValueChange = { if (it.isNotBlank()) viewModel.setFocusEmoji(it) },
+                                singleLine = true,
+                                textStyle = TextStyle(color = TextPrimary, fontSize = 16.sp, textAlign = TextAlign.Center),
+                                colors = OutlinedTextFieldDefaults.colors(
+                                    focusedBorderColor = PinkAccent,
+                                    unfocusedBorderColor = BorderDark,
+                                    focusedContainerColor = BgDark,
+                                    unfocusedContainerColor = BgDark
+                                ),
+                                shape = RoundedCornerShape(8.dp),
+                                modifier = Modifier
+                                    .width(72.dp)
+                                    .height(48.dp)
+                            )
+                        }
+
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            QUICK_EMOJIS.forEach { emoji ->
+                                val active = state.focus.emoji == emoji
+                                Box(
+                                    modifier = Modifier
+                                        .size(36.dp)
+                                        .clip(RoundedCornerShape(8.dp))
+                                        .background(if (active) PinkAccent.copy(alpha = 0.2f) else BgDark)
+                                        .border(1.dp, if (active) PinkAccent else BorderDark, RoundedCornerShape(8.dp))
+                                        .clickable { viewModel.setFocusEmoji(emoji, autoEnable = true) },
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Text(emoji, fontSize = 18.sp)
+                                }
+                            }
+                        }
+                    }
+
+                    LabeledSlider(
+                        label = "Focus Size",
+                        valueText = "${state.focus.sizePx.roundToInt()}px",
+                        value = state.focus.sizePx,
+                        range = 48f..240f,
+                        onValueChange = { viewModel.setFocusSize(it) }
+                    )
+
+                    LabeledSlider(
+                        label = "Caption Gap Below",
+                        valueText = "${state.focus.captionGapPx.roundToInt()}px",
+                        value = state.focus.captionGapPx,
+                        range = 12f..200f,
+                        onValueChange = { viewModel.setFocusCaptionGap(it) }
+                    )
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        InlineCheck("Gentle Pulse", state.focus.pulse) { viewModel.setFocusPulse(it) }
+                        InlineCheck("Soft Glow", state.focus.glow) { viewModel.setFocusGlow(it) }
+                    }
+
+                    if (state.focus.glow) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(7.dp)
+                        ) {
+                            Text("Glow:", color = TextMuted, fontSize = 11.sp)
+                            PALETTE_COLORS.forEach { argb ->
+                                ColorSwatchDot(
+                                    colorArgb = argb,
+                                    selected = state.focus.glowColorArgb == argb,
+                                    sizeDp = 20,
+                                    onClick = { viewModel.setFocusGlowColor(argb) }
+                                )
+                            }
+                        }
+                    }
+                }
+
+                // 4. Typography & Custom Fonts
+                SectionCard(title = "Typography & Fonts") {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text("Font Family", color = TextMuted, fontSize = 11.sp)
+                        CompactSecondaryButton("+ Import .ttf / .otf", onClick = onPickCustomFont)
+                    }
+
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        state.availableFonts.forEach { font ->
+                            SelectablePill(
+                                label = font.displayName,
+                                selected = state.style.fontId == font.id,
+                                onClick = { viewModel.setFontId(font.id) }
+                            )
+                        }
+                    }
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        InlineCheck("Bold", state.style.isBold) { viewModel.setBold(it) }
+                        InlineCheck("Italic", state.style.isItalic) { viewModel.setItalic(it) }
+                        InlineCheck("Pop-In", state.style.popAnim) { viewModel.setPopAnim(it) }
+                        InlineCheck("Dim BG", state.style.dimBackground) { viewModel.setDimBackground(it) }
+                    }
+
+                    LabeledSlider(
+                        label = "Font Size",
+                        valueText = "${state.style.fontSizePx.roundToInt()}px",
+                        value = state.style.fontSizePx,
+                        range = 48f..240f,
+                        onValueChange = { viewModel.setFontSize(it) }
+                    )
+
+                    LabeledSlider(
+                        label = if (state.focus.enabled) "Fine Vertical Offset" else "Vertical Position",
+                        valueText = "${state.style.posYPercent.roundToInt()}%",
+                        value = state.style.posYPercent,
+                        range = 15f..85f,
+                        onValueChange = { viewModel.setPosY(it) }
+                    )
+
+                    LabeledSlider(
+                        label = "Drop Shadow",
+                        valueText = "${state.style.shadowStrength.roundToInt()}%",
+                        value = state.style.shadowStrength,
+                        range = 0f..100f,
+                        onValueChange = { viewModel.setShadowStrength(it) }
+                    )
+
+                    LabeledSlider(
+                        label = "Letter Spacing",
+                        valueText = "${"%.2f".format(state.style.letterSpacingEm)}em",
+                        value = state.style.letterSpacingEm,
+                        range = -0.06f..0.20f,
+                        onValueChange = { viewModel.setLetterSpacing(it) }
+                    )
+                }
+
+                // 5. Clip Transitions
+                SectionCard(title = "Clip Transitions") {
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        TransitionType.entries.forEach { tType ->
+                            SelectablePill(
+                                label = tType.label,
+                                selected = state.transitionType == tType,
+                                onClick = { viewModel.setTransitionType(tType) }
+                            )
+                        }
+                    }
+
+                    if (state.transitionType != TransitionType.NONE) {
+                        LabeledSlider(
+                            label = "Transition Speed",
+                            valueText = "${state.transitionDurationMs}ms",
+                            value = state.transitionDurationMs.toFloat(),
+                            range = 80f..500f,
+                            onValueChange = { viewModel.setTransitionDurationMs(it.roundToLong()) }
+                        )
+                    }
+                }
+
+                Spacer(Modifier.height(8.dp))
+            }
+        }
+    }
+}
+
+@Composable
+private fun SectionCard(
+    title: String,
+    content: @Composable () -> Unit
+) {
+    Surface(
+        color = PanelAlt,
+        shape = RoundedCornerShape(10.dp),
+        border = BorderStroke(1.dp, BorderDark)
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(11.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Text(
+                text = title.uppercase(),
+                color = Color(0xFFE4E4EE),
+                fontSize = 11.sp,
+                fontWeight = FontWeight.Bold,
+                letterSpacing = 0.6.sp
+            )
+            content()
+        }
+    }
+}
+
+@Composable
+private fun SelectablePill(
+    label: String,
+    selected: Boolean,
+    onClick: () -> Unit
+) {
+    Box(
+        modifier = Modifier
+            .clip(RoundedCornerShape(7.dp))
+            .background(if (selected) PinkAccent.copy(alpha = 0.2f) else BgDark)
+            .border(1.dp, if (selected) PinkAccent else BorderDark, RoundedCornerShape(7.dp))
+            .clickable { onClick() }
+            .padding(horizontal = 9.dp, vertical = 5.dp)
+    ) {
+        Text(
+            text = label,
+            color = if (selected) PinkAccent else TextMuted,
+            fontSize = 11.sp,
+            fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium
+        )
+    }
+}
+
+@Composable
+private fun ColorSwatchDot(
+    colorArgb: Int,
+    selected: Boolean,
+    sizeDp: Int = 24,
+    onClick: () -> Unit
+) {
+    Box(
+        modifier = Modifier
+            .size(sizeDp.dp)
+            .clip(CircleShape)
+            .background(Color(colorArgb))
+            .border(
+                width = if (selected) 2.5.dp else 1.dp,
+                color = if (selected) PinkAccent else Color.White.copy(alpha = 0.3f),
+                shape = CircleShape
+            )
+            .clickable { onClick() }
+    )
+}
+
+@Composable
+private fun LabeledSlider(
+    label: String,
+    valueText: String,
+    value: Float,
+    range: ClosedFloatingPointRange<Float>,
+    onValueChange: (Float) -> Unit
+) {
+    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+            Text(label, color = TextMuted, fontSize = 11.sp)
+            Text(valueText, color = TextPrimary, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
+        }
+        Slider(
+            value = value.coerceIn(range.start, range.endInclusive),
+            onValueChange = onValueChange,
+            valueRange = range,
+            colors = SliderDefaults.colors(thumbColor = PinkAccent, activeTrackColor = PinkAccent),
+            modifier = Modifier.height(26.dp)
+        )
+    }
+}
+
+@Composable
+private fun InlineCheck(
+    label: String,
+    checked: Boolean,
+    onCheckedChange: (Boolean) -> Unit
+) {
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        Checkbox(
+            checked = checked,
+            onCheckedChange = onCheckedChange,
+            colors = CheckboxDefaults.colors(checkedColor = PinkAccent),
+            modifier = Modifier.size(20.dp)
+        )
+        Spacer(Modifier.width(4.dp))
+        Text(label, color = TextMuted, fontSize = 11.sp)
+    }
+}
