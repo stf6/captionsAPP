@@ -17,10 +17,12 @@ import androidx.media3.common.MediaItem
 import androidx.media3.common.MimeTypes
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.effect.BitmapOverlay
+import androidx.media3.effect.FrameDropEffect
 import androidx.media3.effect.OverlayEffect
 import androidx.media3.effect.Presentation
 import androidx.media3.effect.TextureOverlay
 import androidx.media3.transformer.Composition
+import androidx.media3.transformer.DefaultEncoderFactory
 import androidx.media3.transformer.EditedMediaItem
 import androidx.media3.transformer.EditedMediaItemSequence
 import androidx.media3.transformer.Effects
@@ -28,6 +30,7 @@ import androidx.media3.transformer.ExportException
 import androidx.media3.transformer.ExportResult
 import androidx.media3.transformer.ProgressHolder
 import androidx.media3.transformer.Transformer
+import androidx.media3.transformer.VideoEncoderSettings
 import com.captionsapp.studio.model.EditorUiState
 import com.captionsapp.studio.model.FocusMode
 import com.captionsapp.studio.model.TransitionType
@@ -80,7 +83,6 @@ object VideoExporter {
                 (state.focus.enabled && state.focus.pulse) ||
                 state.transitionType != TransitionType.NONE
 
-        // Ping-pong 2-bitmap buffer so Media3 BitmapOverlay detects updated frames without per-frame GC allocations
         val bmpA = Bitmap.createBitmap(outW, outH, Bitmap.Config.ARGB_8888)
         val bmpB = Bitmap.createBitmap(outW, outH, Bitmap.Config.ARGB_8888)
         val buffers = arrayOf(bmpA, bmpB)
@@ -127,14 +129,10 @@ object VideoExporter {
             }
         }
 
-        val presentation = Presentation.createForWidthAndHeight(
-            outW,
-            outH,
-            Presentation.LAYOUT_SCALE_TO_FIT_WITH_CROP
-        )
-        val itemEffects = Effects(emptyList(), listOf<Effect>(presentation))
         val keepAudio = state.exportConfig.keepClipAudio
 
+        // Apply fresh per-item Presentation + 30fps FrameDropEffect so mixed 24/30/60fps/VFR clips
+        // normalize cleanly to steady 30fps without triggering shared GL texture bugs across cuts.
         val editedItems = plan.entries.map { entry ->
             val clipping = MediaItem.ClippingConfiguration.Builder()
                 .setStartPositionMs(entry.clipStartMs)
@@ -146,23 +144,39 @@ object VideoExporter {
                 .setClippingConfiguration(clipping)
                 .build()
 
+            val presentation = Presentation.createForWidthAndHeight(
+                outW,
+                outH,
+                Presentation.LAYOUT_SCALE_TO_FIT_WITH_CROP
+            )
+            val frameNormalizer = FrameDropEffect.createDefaultFrameDropEffect(30f)
+            val perItemEffects = Effects(emptyList(), listOf<Effect>(frameNormalizer, presentation))
+
             EditedMediaItem.Builder(mediaItem)
                 .setRemoveAudio(!keepAudio)
-                .setEffects(itemEffects)
+                .setEffects(perItemEffects)
                 .build()
         }
 
         val sequence = EditedMediaItemSequence(editedItems)
         val overlayEffect = OverlayEffect(ImmutableList.of(dynamicOverlay))
         val composition = Composition.Builder(listOf(sequence))
+            .setHdrMode(Composition.HDR_MODE_TONE_MAP_HDR_TO_SDR_USING_OPEN_GL)
             .setEffects(Effects(emptyList(), listOf<Effect>(overlayEffect)))
             .build()
+
+        val targetBitrate = when {
+            state.exportConfig.shortSidePx >= 2160 -> 20_000_000
+            state.exportConfig.shortSidePx >= 1080 -> 10_000_000
+            else -> 5_500_000
+        }
 
         try {
             runTransformerOnMain(
                 context = context,
                 composition = composition,
                 outputPath = tempFile.absolutePath,
+                targetBitrate = targetBitrate,
                 onProgress = { pct ->
                     val scaled = 0.05f + pct * 0.90f
                     onProgress(scaled, "Hardware encoding MP4 (${(pct * 100).toInt()}%)…")
@@ -184,6 +198,7 @@ object VideoExporter {
         context: Context,
         composition: Composition,
         outputPath: String,
+        targetBitrate: Int,
         onProgress: (Float) -> Unit
     ) = withContext(Dispatchers.Main) {
         suspendCancellableCoroutine<Unit> { cont ->
@@ -204,9 +219,19 @@ object VideoExporter {
                 }
             }
 
+            val videoEncoderSettings = VideoEncoderSettings.Builder()
+                .setBitrate(targetBitrate)
+                .build()
+
+            val encoderFactory = DefaultEncoderFactory.Builder(context)
+                .setRequestedVideoEncoderSettings(videoEncoderSettings)
+                .setEnableFallback(true)
+                .build()
+
             transformer = Transformer.Builder(context)
                 .setVideoMimeType(MimeTypes.VIDEO_H264)
                 .setAudioMimeType(MimeTypes.AUDIO_AAC)
+                .setEncoderFactory(encoderFactory)
                 .addListener(object : Transformer.Listener {
                     override fun onCompleted(composition: Composition, exportResult: ExportResult) {
                         if (finished) return

@@ -6,14 +6,14 @@ plugins {
 
 android {
     namespace = "com.captionsapp.studio"
-    compileSdk = 34
+    compileSdk = 35
 
     defaultConfig {
         applicationId = "com.captionsapp.studio"
         minSdk = 26
-        targetSdk = 34
-        versionCode = 1
-        versionName = "0.1.0-phase1"
+        targetSdk = 35
+        versionCode = 2
+        versionName = "0.1.1-smooth"
     }
 
     buildTypes {
@@ -60,7 +60,7 @@ dependencies {
     implementation("androidx.lifecycle:lifecycle-viewmodel-compose:2.8.6")
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.8.1")
 
-    val media3Version = "1.4.1"
+    val media3Version = "1.5.1"
     implementation("androidx.media3:media3-exoplayer:$media3Version")
     implementation("androidx.media3:media3-transformer:$media3Version")
     implementation("androidx.media3:media3-effect:$media3Version")

@@ -3,6 +3,8 @@ package com.captionsapp.studio.viewmodel
 import android.app.Application
 import android.content.Intent
 import android.graphics.Bitmap
+import android.media.MediaExtractor
+import android.media.MediaFormat
 import android.media.MediaMetadataRetriever
 import android.net.Uri
 import android.provider.OpenableColumns
@@ -97,7 +99,6 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
                                 Intent.FLAG_GRANT_READ_URI_PERMISSION
                             )
                         } catch (_: Throwable) {
-                            // Some document providers don't support persistable grants; transient read still works
                         }
 
                         val clip = probeClip(uri)
@@ -127,6 +128,57 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
         }
     }
 
+    // Inspect the opening video frame PTS timestamps via MediaExtractor to skip dead opening gaps
+    // (common in downloaded/phone-edited MP4s where frame 0 has an edit-list hold before frame 1).
+    private fun detectSafeStartMs(uri: Uri, totalDurationMs: Long, targetTrimDurMs: Long): Long {
+        val extractor = MediaExtractor()
+        return try {
+            extractor.setDataSource(getApplication(), uri, null)
+            var videoTrackIdx = -1
+            for (i in 0 until extractor.trackCount) {
+                val fmt = extractor.getTrackFormat(i)
+                val mime = fmt.getString(MediaFormat.KEY_MIME) ?: ""
+                if (mime.startsWith("video/")) {
+                    videoTrackIdx = i
+                    break
+                }
+            }
+            if (videoTrackIdx < 0) return 0L
+            extractor.selectTrack(videoTrackIdx)
+
+            val ptsList = mutableListOf<Long>()
+            repeat(6) {
+                val ts = extractor.sampleTime
+                if (ts < 0L) return@repeat
+                ptsList.add(ts)
+                if (!extractor.advance()) return@repeat
+            }
+
+            if (ptsList.isEmpty()) return 0L
+            val sortedPts = ptsList.sorted()
+            val firstMs = (sortedPts.first() / 1000L).coerceAtLeast(0L)
+            val maxAllowedStart = max(0L, totalDurationMs - targetTrimDurMs)
+
+            // Check if there is an opening freeze gap > 90ms between consecutive opening frames
+            var safeStart = if (firstMs in 40L..600L) firstMs else 0L
+            for (i in 0 until min(2, sortedPts.lastIndex)) {
+                val gapMs = (sortedPts[i + 1] - sortedPts[i]) / 1000L
+                val nextMs = sortedPts[i + 1] / 1000L
+                if (gapMs > 90L && nextMs <= 800L) {
+                    safeStart = max(safeStart, nextMs)
+                }
+            }
+            safeStart.coerceIn(0L, maxAllowedStart)
+        } catch (_: Throwable) {
+            0L
+        } finally {
+            try {
+                extractor.release()
+            } catch (_: Throwable) {
+            }
+        }
+    }
+
     private fun probeClip(uri: Uri): VideoClip? {
         val appCtx = getApplication<Application>()
         val retriever = MediaMetadataRetriever()
@@ -141,14 +193,16 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
 
             if (w <= 0 || h <= 0) return null
 
-            val sampleUs = min(300_000L, durMs * 250L)
+            val defaultDur = min(_uiState.value.globalTrimMs, durMs)
+            val safeStartMs = detectSafeStartMs(uri, durMs, defaultDur)
+
+            val sampleUs = max(safeStartMs * 1000L, min(300_000L, durMs * 250L))
             val rawThumb = retriever.getFrameAtTime(sampleUs, MediaMetadataRetriever.OPTION_CLOSEST_SYNC)
                 ?: retriever.getFrameAtTime(0L)
             val thumb = rawThumb?.let { scaleDownThumb(it, 144) }
             if (rawThumb != null && rawThumb !== thumb) rawThumb.recycle()
 
             val fileName = queryFileName(uri) ?: "clip_${System.currentTimeMillis() % 10000}.mp4"
-            val defaultDur = min(_uiState.value.globalTrimMs, durMs)
 
             VideoClip(
                 id = UUID.randomUUID().toString(),
@@ -159,7 +213,7 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
                 durationMs = durMs,
                 width = w,
                 height = h,
-                trimStartMs = 0L,
+                trimStartMs = safeStartMs,
                 trimDurationMs = defaultDur,
                 thumbnail = thumb
             )

@@ -1,7 +1,7 @@
 package com.captionsapp.studio.ui.components
 
 import android.graphics.Bitmap
-import android.view.ViewGroup
+import android.view.LayoutInflater
 import androidx.annotation.OptIn
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
@@ -37,12 +37,14 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
@@ -52,14 +54,18 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
+import androidx.compose.ui.zIndex
+import androidx.media3.common.C
 import androidx.media3.common.MediaItem
 import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.exoplayer.ExoPlayer
-import androidx.media3.ui.AspectRatioFrameLayout
+import androidx.media3.exoplayer.trackselection.DefaultTrackSelector
 import androidx.media3.ui.PlayerView
+import com.captionsapp.studio.R
 import com.captionsapp.studio.engine.OverlayCanvasRenderer
 import com.captionsapp.studio.model.EditorUiState
+import com.captionsapp.studio.model.TimelineEntry
 import com.captionsapp.studio.model.TimelinePlan
 import com.captionsapp.studio.model.findEntryAt
 import com.captionsapp.studio.ui.theme.BgDark
@@ -73,6 +79,10 @@ import kotlinx.coroutines.delay
 import kotlin.math.max
 import kotlin.math.roundToLong
 
+// Dual-ExoPlayer Ping-Pong Preview Engine:
+// While Player A plays Clip N, Player B pre-decodes Clip N+1 from its preceding keyframe up to
+// exact clipStartMs on a second TextureView surface. On the cut boundary, visibility & play()
+// flip synchronously in 0ms — eliminating the single-decoder ClippingMediaSource pause!
 @OptIn(UnstableApi::class)
 @Composable
 fun PreviewPanel(
@@ -90,92 +100,190 @@ fun PreviewPanel(
     var isPlaying by remember { mutableStateOf(false) }
     var currentTimeMs by remember { mutableLongStateOf(0L) }
     var isScrubbing by remember { mutableStateOf(false) }
+    var activeSlot by remember { mutableIntStateOf(0) }
+    var activeEntryIdx by remember { mutableIntStateOf(-1) }
+    var standbyEntryIdx by remember { mutableIntStateOf(-1) }
 
-    // Gapless hardware ExoPlayer playlist
-    val exoPlayer = remember(context) {
-        ExoPlayer.Builder(context).build().apply {
-            repeatMode = Player.REPEAT_MODE_ALL
-            playWhenReady = false
-        }
+    val trackSelectors = remember(context) {
+        arrayOf(DefaultTrackSelector(context), DefaultTrackSelector(context))
     }
 
-    DisposableEffect(exoPlayer) {
-        val listener = object : Player.Listener {
-            override fun onIsPlayingChanged(playing: Boolean) {
-                isPlaying = playing
+    val players = remember(context) {
+        arrayOf(
+            ExoPlayer.Builder(context)
+                .setTrackSelector(trackSelectors[0])
+                .build()
+                .apply {
+                    repeatMode = Player.REPEAT_MODE_OFF
+                    playWhenReady = false
+                },
+            ExoPlayer.Builder(context)
+                .setTrackSelector(trackSelectors[1])
+                .build()
+                .apply {
+                    repeatMode = Player.REPEAT_MODE_OFF
+                    playWhenReady = false
+                }
+        )
+    }
+
+    DisposableEffect(players) {
+        onDispose {
+            players.forEach { p ->
+                try {
+                    p.release()
+                } catch (_: Throwable) {
+                }
             }
         }
-        exoPlayer.addListener(listener)
-        onDispose {
-            exoPlayer.removeListener(listener)
-            exoPlayer.release()
+    }
+
+    // Completely disable audio track decoding when muted so audio clock sync never stalls video cuts
+    LaunchedEffect(state.exportConfig.keepClipAudio) {
+        val disableAudio = !state.exportConfig.keepClipAudio
+        trackSelectors.forEach { selector ->
+            selector.setParameters(
+                selector.buildUponParameters()
+                    .setTrackTypeDisabled(C.TRACK_TYPE_AUDIO, disableAudio)
+            )
+        }
+        players.forEach { p ->
+            p.volume = if (disableAudio) 0f else 1f
         }
     }
 
-    // Sync mute/unmute
-    LaunchedEffect(state.exportConfig.keepClipAudio) {
-        exoPlayer.volume = if (state.exportConfig.keepClipAudio) 1f else 0f
+    fun buildClippedMediaItem(entry: TimelineEntry): MediaItem {
+        return MediaItem.Builder()
+            .setUri(entry.clip.uri)
+            .setClippingConfiguration(
+                MediaItem.ClippingConfiguration.Builder()
+                    .setStartPositionMs(entry.clipStartMs)
+                    .setEndPositionMs(entry.clipStartMs + entry.durationMs)
+                    .build()
+            )
+            .build()
     }
 
-    // Rebuild Media3 playlist ONLY when clip URIs / trim ranges / order change
+    fun cueSlot(slotIdx: Int, entry: TimelineEntry, startOffsetMs: Long, autoPlay: Boolean) {
+        val p = players[slotIdx]
+        p.playWhenReady = false
+        p.setMediaItem(buildClippedMediaItem(entry), startOffsetMs.coerceIn(0L, max(0L, entry.durationMs - 1L)))
+        p.prepare()
+        p.playWhenReady = autoPlay
+    }
+
+    fun cueStandbyFor(currentIdx: Int, currentPlan: TimelinePlan) {
+        if (currentPlan.entries.isEmpty()) {
+            standbyEntryIdx = -1
+            return
+        }
+        val standbySlot = 1 - activeSlot
+        val nextIdx = (currentIdx + 1) % currentPlan.entries.size
+        val nextEntry = currentPlan.entries[nextIdx]
+        standbyEntryIdx = nextIdx
+        cueSlot(standbySlot, nextEntry, 0L, autoPlay = false)
+    }
+
+    fun jumpToGlobalTime(targetMs: Long, keepPlaying: Boolean) {
+        if (plan.entries.isEmpty()) return
+        val pos = findEntryAt(plan, targetMs) ?: return
+        val entry = pos.entry
+
+        players[0].pause()
+        players[1].pause()
+
+        activeEntryIdx = entry.entryIndex
+        currentTimeMs = pos.globalTimeMs
+        cueSlot(activeSlot, entry, pos.localTimeMs, autoPlay = keepPlaying)
+        cueStandbyFor(entry.entryIndex, plan)
+    }
+
     val playlistSignature = remember(plan.entries) {
         plan.entries.joinToString(";") { "${it.clip.uri}|${it.clipStartMs}|${it.durationMs}" }
     }
 
+    // Re-cue both slots cleanly when clips/trims/order change
     LaunchedEffect(playlistSignature) {
         if (plan.entries.isEmpty()) {
-            exoPlayer.pause()
-            exoPlayer.clearMediaItems()
+            isPlaying = false
+            players[0].pause()
+            players[1].pause()
+            players[0].clearMediaItems()
+            players[1].clearMediaItems()
+            activeEntryIdx = -1
+            standbyEntryIdx = -1
             currentTimeMs = 0L
             onActiveClipChanged(null)
             return@LaunchedEffect
         }
 
-        val wasPlaying = exoPlayer.isPlaying
-        val preservedTime = currentTimeMs.coerceIn(0L, max(0L, plan.totalDurationMs - 1L))
-        val targetPos = findEntryAt(plan, preservedTime)
-
-        val mediaItems = plan.entries.map { entry ->
-            MediaItem.Builder()
-                .setUri(entry.clip.uri)
-                .setClippingConfiguration(
-                    MediaItem.ClippingConfiguration.Builder()
-                        .setStartPositionMs(entry.clipStartMs)
-                        .setEndPositionMs(entry.clipStartMs + entry.durationMs)
-                        .build()
-                )
-                .build()
-        }
-
-        val startIndex = targetPos?.entry?.entryIndex ?: 0
-        val startOffset = targetPos?.localTimeMs ?: 0L
-        exoPlayer.setMediaItems(mediaItems, startIndex, startOffset)
-        exoPlayer.prepare()
-        exoPlayer.playWhenReady = wasPlaying
-        currentTimeMs = preservedTime
+        val preserved = currentTimeMs.coerceIn(0L, max(0L, plan.totalDurationMs - 1L))
+        jumpToGlobalTime(preserved, keepPlaying = isPlaying)
     }
 
-    // Handle external seek requests (e.g. tapping a clip thumbnail, dragging trim window, or tapping a word chip)
+    // External seek requests (clip card click, trim window drag, word chip click)
     LaunchedEffect(seekRequestMs, plan) {
         val req = seekRequestMs ?: return@LaunchedEffect
         onSeekRequestConsumed()
         if (plan.entries.isEmpty()) return@LaunchedEffect
-
-        val target = findEntryAt(plan, req) ?: return@LaunchedEffect
-        exoPlayer.pause()
-        exoPlayer.seekTo(target.entry.entryIndex, target.localTimeMs)
-        currentTimeMs = target.globalTimeMs
+        isPlaying = false
+        jumpToGlobalTime(req, keepPlaying = false)
     }
 
-    // Smooth 60fps playhead sync loop for WYSIWYG captions, transitions, and focus pulse
+    // 60fps playhead & instant 0ms ping-pong clip handoff loop
     LaunchedEffect(isPlaying, plan, isScrubbing) {
-        while (isPlaying && !isScrubbing && plan.entries.isNotEmpty()) {
-            val idx = exoPlayer.currentMediaItemIndex
-            val entry = plan.entries.getOrNull(idx)
-            if (entry != null) {
-                val local = exoPlayer.currentPosition.coerceIn(0L, max(0L, entry.durationMs - 1L))
-                currentTimeMs = entry.startTimeMs + local
+        if (!isPlaying || isScrubbing || plan.entries.isEmpty()) return@LaunchedEffect
+
+        if (activeEntryIdx !in plan.entries.indices) {
+            jumpToGlobalTime(currentTimeMs, keepPlaying = true)
+        } else {
+            val activeP = players[activeSlot]
+            if (activeP.playbackState == Player.STATE_ENDED) {
+                activeP.seekTo(0L)
             }
+            activeP.playWhenReady = true
+            activeP.play()
+        }
+
+        while (isPlaying && !isScrubbing && plan.entries.isNotEmpty()) {
+            val curEntry = plan.entries.getOrNull(activeEntryIdx)
+            if (curEntry == null) {
+                jumpToGlobalTime(0L, keepPlaying = true)
+                delay(16L)
+                continue
+            }
+
+            val activeP = players[activeSlot]
+            val localPos = activeP.currentPosition.coerceAtLeast(0L)
+            val reachedEnd =
+                activeP.playbackState == Player.STATE_ENDED ||
+                    (activeP.playbackState == Player.STATE_READY && localPos >= max(16L, curEntry.durationMs - 18L))
+
+            if (reachedEnd) {
+                val nextIdx = (curEntry.entryIndex + 1) % plan.entries.size
+                val nextEntry = plan.entries[nextIdx]
+                val standbySlot = 1 - activeSlot
+                val standbyP = players[standbySlot]
+
+                if (standbyEntryIdx == nextIdx) {
+                    // Instant 0ms handoff to the already-decoded standby surface!
+                    standbyP.playWhenReady = true
+                    standbyP.play()
+                    activeSlot = standbySlot
+                    activeEntryIdx = nextIdx
+                    currentTimeMs = nextEntry.startTimeMs
+
+                    // Pause outgoing player and immediately pre-warm the clip after next
+                    activeP.pause()
+                    cueStandbyFor(nextIdx, plan)
+                } else {
+                    jumpToGlobalTime(nextEntry.startTimeMs, keepPlaying = true)
+                }
+            } else {
+                val clampedLocal = localPos.coerceIn(0L, max(0L, curEntry.durationMs - 1L))
+                currentTimeMs = curEntry.startTimeMs + clampedLocal
+            }
+
             delay(16L)
         }
     }
@@ -251,26 +359,38 @@ fun PreviewPanel(
                         .background(Color.Black)
                 ) {
                     if (plan.entries.isNotEmpty()) {
+                        // Slot 0 TextureView Player
                         AndroidView(
                             factory = { ctx ->
-                                PlayerView(ctx).apply {
-                                    player = exoPlayer
-                                    useController = false
-                                    resizeMode = AspectRatioFrameLayout.RESIZE_MODE_ZOOM
-                                    setShutterBackgroundColor(android.graphics.Color.BLACK)
-                                    layoutParams = ViewGroup.LayoutParams(
-                                        ViewGroup.LayoutParams.MATCH_PARENT,
-                                        ViewGroup.LayoutParams.MATCH_PARENT
-                                    )
+                                (LayoutInflater.from(ctx).inflate(R.layout.view_texture_player, null) as PlayerView).apply {
+                                    player = players[0]
                                 }
                             },
                             update = { view ->
-                                if (view.player !== exoPlayer) view.player = exoPlayer
+                                if (view.player !== players[0]) view.player = players[0]
                             },
-                            modifier = Modifier.fillMaxSize()
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .zIndex(if (activeSlot == 0) 2f else 1f)
+                                .alpha(if (activeSlot == 0) 1f else 0f)
+                        )
+
+                        // Slot 1 TextureView Player (Pre-warmed Standby)
+                        AndroidView(
+                            factory = { ctx ->
+                                (LayoutInflater.from(ctx).inflate(R.layout.view_texture_player, null) as PlayerView).apply {
+                                    player = players[1]
+                                }
+                            },
+                            update = { view ->
+                                if (view.player !== players[1]) view.player = players[1]
+                            },
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .zIndex(if (activeSlot == 1) 2f else 1f)
+                                .alpha(if (activeSlot == 1) 1f else 0f)
                         )
                     } else {
-                        // Warm studio backdrop when no clips are loaded yet so captions/emoji preview immediately
                         Box(
                             modifier = Modifier
                                 .fillMaxSize()
@@ -282,8 +402,12 @@ fun PreviewPanel(
                         )
                     }
 
-                    // Exact WYSIWYG Canvas Overlay (Transitions + Center Focus Point + Styled Captions)
-                    Canvas(modifier = Modifier.fillMaxSize()) {
+                    // WYSIWYG Canvas Overlay (Transitions + Center Focus Point + Styled Captions)
+                    Canvas(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .zIndex(5f)
+                    ) {
                         OverlayCanvasRenderer.drawOverlay(
                             canvas = drawContext.canvas.nativeCanvas,
                             width = size.width.toInt(),
@@ -312,10 +436,15 @@ fun PreviewPanel(
                 Button(
                     onClick = {
                         if (plan.entries.isEmpty()) return@Button
-                        if (exoPlayer.isPlaying) {
-                            exoPlayer.pause()
+                        if (isPlaying) {
+                            isPlaying = false
+                            players[0].pause()
+                            players[1].pause()
                         } else {
-                            exoPlayer.play()
+                            if (currentTimeMs >= plan.totalDurationMs - 30L) {
+                                jumpToGlobalTime(0L, keepPlaying = true)
+                            }
+                            isPlaying = true
                         }
                     },
                     enabled = plan.entries.isNotEmpty(),
@@ -344,12 +473,9 @@ fun PreviewPanel(
                     value = currentTimeMs.toFloat().coerceIn(0f, maxMs),
                     onValueChange = { v ->
                         isScrubbing = true
-                        exoPlayer.pause()
+                        isPlaying = false
                         val targetMs = v.roundToLong()
-                        currentTimeMs = targetMs
-                        findEntryAt(plan, targetMs)?.let { pos ->
-                            exoPlayer.seekTo(pos.entry.entryIndex, pos.localTimeMs)
-                        }
+                        jumpToGlobalTime(targetMs, keepPlaying = false)
                     },
                     onValueChangeFinished = { isScrubbing = false },
                     valueRange = 0f..maxMs,
