@@ -18,7 +18,7 @@ import com.captionsapp.studio.engine.FontManager
 import com.captionsapp.studio.engine.PresetStore
 import com.captionsapp.studio.engine.VideoExporter
 import com.captionsapp.studio.engine.VoiceTranscriber
-import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Color as ComposeColor
 import com.captionsapp.studio.model.AmbientPreset
 import com.captionsapp.studio.ui.theme.AppAccentState
 import com.captionsapp.studio.model.BodyVfxType
@@ -149,7 +149,7 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
             val savedAppAccent = withContext(Dispatchers.IO) {
                 PresetStore.loadAppAccentArgb(app)
             }
-            AppAccentState = Color(savedAppAccent)
+            AppAccentState = ComposeColor(savedAppAccent)
             val voiceModelReady = withContext(Dispatchers.IO) {
                 VoiceTranscriber.isModelReady(app)
             }
@@ -1667,7 +1667,7 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     fun setAppAccentColor(argb: Int) {
-        AppAccentState = Color(argb)
+        AppAccentState = ComposeColor(argb)
         PresetStore.saveAppAccentArgb(getApplication<Application>(), argb)
         _uiState.update { it.copy(appAccentArgb = argb) }
     }
