@@ -12,8 +12,8 @@ android {
         applicationId = "com.captionsapp.studio"
         minSdk = 26
         targetSdk = 35
-        versionCode = 18
-        versionName = "0.8.7-watermarks-studio"
+        versionCode = 19
+        versionName = "0.8.8-watermark-drag-opacity"
 
         ndk {
             abiFilters += listOf("arm64-v8a")

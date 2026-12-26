@@ -108,6 +108,7 @@ fun EditorScreen(viewModel: EditorViewModel = viewModel()) {
     var activeFilmoraTool by remember { mutableStateOf<FilmoraTool?>(null) }
     var textDrawerSubTab by remember { mutableStateOf(TextDrawerSubTab.SCRIPT) }
     var tabletInspectorRequest by remember { mutableStateOf<Pair<String, Int>?>(null) }
+    var selectedWatermarkId by remember { mutableStateOf<String?>(null) }
 
     val snackbarHostState = remember { SnackbarHostState() }
 
@@ -255,6 +256,21 @@ fun EditorScreen(viewModel: EditorViewModel = viewModel()) {
                             onKeepAudioChanged = { viewModel.setKeepClipAudio(it) },
                             compactFilmoraMode = true,
                             onCurrentTimeChanged = { playbackTimeMs = it },
+                            selectedWatermarkId = selectedWatermarkId,
+                            onSelectWatermark = { selectedWatermarkId = it },
+                            onUpdateWatermarkTransform = { id, x, y, sz ->
+                                viewModel.updateWatermark(id) { wm ->
+                                    wm.copy(posXPercent = x, posYPercent = y, fontSizePx = sz)
+                                }
+                            },
+                            onUpdateWatermarkOpacity = { id, op ->
+                                viewModel.updateWatermark(id) { wm -> wm.copy(opacity = op) }
+                            },
+                            onResetWatermarkPosition = { id ->
+                                viewModel.updateWatermark(id) { wm ->
+                                    wm.copy(posXPercent = 50f, posYPercent = 50f, rotationDeg = 0f)
+                                }
+                            },
                             modifier = Modifier
                                 .weight(1f)
                                 .fillMaxHeight()
@@ -270,6 +286,8 @@ fun EditorScreen(viewModel: EditorViewModel = viewModel()) {
                             onPickVoiceAudio = { voiceAudioPickerLauncher.launch(arrayOf("audio/*")) },
                             onPickVoiceVideo = { galleryPickerMode = GalleryPickerMode.VOICE_VIDEO },
                             externalOpenSectionRequest = tabletInspectorRequest,
+                            externalSelectedWatermarkId = selectedWatermarkId,
+                            onSelectedWatermarkChanged = { selectedWatermarkId = it },
                             modifier = Modifier
                                 .width(342.dp)
                                 .fillMaxHeight()
@@ -333,6 +351,21 @@ fun EditorScreen(viewModel: EditorViewModel = viewModel()) {
                         onKeepAudioChanged = { viewModel.setKeepClipAudio(it) },
                         compactFilmoraMode = true,
                         onCurrentTimeChanged = { playbackTimeMs = it },
+                        selectedWatermarkId = selectedWatermarkId,
+                        onSelectWatermark = { selectedWatermarkId = it },
+                        onUpdateWatermarkTransform = { id, x, y, sz ->
+                            viewModel.updateWatermark(id) { wm ->
+                                wm.copy(posXPercent = x, posYPercent = y, fontSizePx = sz)
+                            }
+                        },
+                        onUpdateWatermarkOpacity = { id, op ->
+                            viewModel.updateWatermark(id) { wm -> wm.copy(opacity = op) }
+                        },
+                        onResetWatermarkPosition = { id ->
+                            viewModel.updateWatermark(id) { wm ->
+                                wm.copy(posXPercent = 50f, posYPercent = 50f, rotationDeg = 0f)
+                            }
+                        },
                         modifier = Modifier
                             .fillMaxWidth()
                             .weight(if (toolOpen) 0.42f else 0.52f)
@@ -460,6 +493,8 @@ fun EditorScreen(viewModel: EditorViewModel = viewModel()) {
                                         onPickVoiceVideo = { galleryPickerMode = GalleryPickerMode.VOICE_VIDEO },
                                         sectionFilter = filter,
                                         showHeader = false,
+                                        externalSelectedWatermarkId = selectedWatermarkId,
+                                        onSelectedWatermarkChanged = { selectedWatermarkId = it },
                                         modifier = Modifier
                                             .fillMaxWidth()
                                             .weight(1f)

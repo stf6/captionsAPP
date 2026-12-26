@@ -172,12 +172,19 @@ fun InspectorPanel(
     modifier: Modifier = Modifier,
     sectionFilter: InspectorSectionFilter = InspectorSectionFilter.ALL,
     showHeader: Boolean = true,
-    externalOpenSectionRequest: Pair<String, Int>? = null
+    externalOpenSectionRequest: Pair<String, Int>? = null,
+    externalSelectedWatermarkId: String? = null,
+    onSelectedWatermarkChanged: (String?) -> Unit = {}
 ) {
     var showSavePresetDialog by remember { mutableStateOf(false) }
     var selectedTemplateCategory by remember { mutableStateOf("All") }
     var expandedSectionId by remember { mutableStateOf<String?>(null) }
-    var selectedWatermarkId by remember { mutableStateOf<String?>(null) }
+    var localSelectedWatermarkId by remember { mutableStateOf<String?>(null) }
+    val selectedWatermarkId = externalSelectedWatermarkId ?: localSelectedWatermarkId
+    fun selectWatermarkId(id: String?) {
+        localSelectedWatermarkId = id
+        onSelectedWatermarkChanged(id)
+    }
     val useCollapsibleButtons = sectionFilter == InspectorSectionFilter.ALL
 
     LaunchedEffect(externalOpenSectionRequest) {
@@ -540,7 +547,7 @@ fun InspectorPanel(
                         )
                         Spacer(Modifier.width(6.dp))
                         CompactSecondaryButton("+ Add Box") {
-                            selectedWatermarkId = viewModel.addWatermark()
+                            selectWatermarkId(viewModel.addWatermark())
                         }
                     }
 
@@ -551,7 +558,7 @@ fun InspectorPanel(
                                 .clip(RoundedCornerShape(8.dp))
                                 .background(BgDark)
                                 .border(1.dp, BorderDark, RoundedCornerShape(8.dp))
-                                .clickable { selectedWatermarkId = viewModel.addWatermark() }
+                                .clickable { selectWatermarkId(viewModel.addWatermark()) }
                                 .padding(horizontal = 10.dp, vertical = 12.dp),
                             contentAlignment = Alignment.Center
                         ) {
@@ -582,7 +589,7 @@ fun InspectorPanel(
                                             if (isSel) PinkAccent else BorderDark,
                                             RoundedCornerShape(7.dp)
                                         )
-                                        .clickable { selectedWatermarkId = wm.id }
+                                        .clickable { selectWatermarkId(wm.id) }
                                         .padding(horizontal = 8.dp, vertical = 4.dp),
                                     verticalAlignment = Alignment.CenterVertically,
                                     horizontalArrangement = Arrangement.spacedBy(5.dp)
@@ -641,11 +648,11 @@ fun InspectorPanel(
                             }
                             Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                                 CompactGhostButton("Duplicate") {
-                                    selectedWatermarkId = viewModel.duplicateWatermark(selectedWm.id) ?: selectedWm.id
+                                    selectWatermarkId(viewModel.duplicateWatermark(selectedWm.id) ?: selectedWm.id)
                                 }
                                 CompactGhostButton("Delete") {
                                     viewModel.deleteWatermark(selectedWm.id)
-                                    selectedWatermarkId = null
+                                    selectWatermarkId(null)
                                 }
                             }
                         }
@@ -749,7 +756,7 @@ fun InspectorPanel(
                             }
                         )
                         LabeledSlider(
-                            label = "Opacity",
+                            label = "Opacity (Transparency)",
                             valueText = "${selectedWm.opacity.roundToInt()}%",
                             value = selectedWm.opacity,
                             range = 10f..100f,

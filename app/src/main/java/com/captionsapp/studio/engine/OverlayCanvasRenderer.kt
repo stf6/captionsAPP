@@ -29,6 +29,8 @@ import com.captionsapp.studio.model.WatermarkAnimation
 import com.captionsapp.studio.model.WatermarkBlendMode
 import com.captionsapp.studio.model.WatermarkItem
 import com.captionsapp.studio.model.VoiceCaptionSegment
+import kotlin.math.PI
+import kotlin.math.abs
 import kotlin.math.cos
 import kotlin.math.exp
 import kotlin.math.max
@@ -1389,11 +1391,12 @@ object OverlayCanvasRenderer {
         fontOption: FontOption?,
         globalTimeMs: Long,
         applyCanvasBlendMode: Boolean = true
-    ) {
-        if (width <= 0 || height <= 0 || watermarks.isEmpty()) return
+    ): Map<String, CaptionBounds> {
+        if (width <= 0 || height <= 0 || watermarks.isEmpty()) return emptyMap()
+        val boundsMap = LinkedHashMap<String, CaptionBounds>()
         for (wm in watermarks) {
             if (!wm.enabled || wm.text.isBlank()) continue
-            drawSingleWatermark(
+            val b = drawSingleWatermark(
                 canvas = canvas,
                 width = width,
                 height = height,
@@ -1404,7 +1407,9 @@ object OverlayCanvasRenderer {
                 globalTimeMs = globalTimeMs,
                 applyCanvasBlendMode = applyCanvasBlendMode
             )
+            if (b != null) boundsMap[wm.id] = b
         }
+        return boundsMap
     }
 
     fun drawSingleWatermark(
@@ -1417,8 +1422,8 @@ object OverlayCanvasRenderer {
         fontOption: FontOption?,
         globalTimeMs: Long,
         applyCanvasBlendMode: Boolean = true
-    ) {
-        if (width <= 0 || height <= 0 || !watermark.enabled || watermark.text.isBlank()) return
+    ): CaptionBounds? {
+        if (width <= 0 || height <= 0 || !watermark.enabled || watermark.text.isBlank()) return null
         val w = width.toFloat()
         val h = height.toFloat()
         val scaleFactor = min(w, h) / 1080f
@@ -1515,7 +1520,7 @@ object OverlayCanvasRenderer {
                 designIntensity = 82f
             )
 
-            drawCaptionWords(
+            val rawBounds = drawCaptionWords(
                 canvas = canvas,
                 w = w,
                 h = h,
@@ -1533,6 +1538,22 @@ object OverlayCanvasRenderer {
                 settledPreviewOverride = true
             )
             canvas.restore()
+
+            val halfW = (rawBounds.width * animScale) * 0.5f
+            val halfH = (rawBounds.height * animScale) * 0.5f
+            val rad = totalRot * PI / 180.0
+            val c = abs(cos(rad).toFloat())
+            val s = abs(sin(rad).toFloat())
+            val boxHalfW = halfW * c + halfH * s
+            val boxHalfH = halfW * s + halfH * c
+            val cx = rawBounds.centerX + animDx
+            val cy = rawBounds.centerY + animDy
+            return CaptionBounds(
+                left = cx - boxHalfW,
+                top = cy - boxHalfH,
+                right = cx + boxHalfW,
+                bottom = cy + boxHalfH
+            )
         } finally {
             canvas.restoreToCount(saveCount)
         }

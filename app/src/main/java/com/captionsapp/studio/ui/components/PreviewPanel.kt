@@ -122,7 +122,8 @@ import kotlin.math.roundToLong
 
 private enum class PreviewEditLayer {
     VIDEO,
-    TEXT
+    TEXT,
+    WATERMARK
 }
 
 private enum class ActiveGestureMode {
@@ -131,11 +132,18 @@ private enum class ActiveGestureMode {
     RESIZE_TEXT,
     RESIZE_TEXT_WIDTH,
     TAP_RESET_TEXT,
+    DRAG_WATERMARK,
+    RESIZE_WATERMARK,
+    TAP_RESET_WATERMARK,
     TAP_OUTSIDE_TEXT
 }
 
 private class CaptionBoundsHolder {
     var bounds: OverlayCanvasRenderer.CaptionBounds? = null
+}
+
+private class WatermarkBoundsHolder {
+    var boundsById: Map<String, OverlayCanvasRenderer.CaptionBounds> = emptyMap()
 }
 
 // Dual-ExoPlayer Pre-Roll Ping-Pong Preview + Interactive Drag & Resize Captions (Filmora/CapCut style)
@@ -161,7 +169,12 @@ fun PreviewPanel(
     onKeepAudioChanged: (Boolean) -> Unit,
     modifier: Modifier = Modifier,
     compactFilmoraMode: Boolean = false,
-    onCurrentTimeChanged: (Long) -> Unit = {}
+    onCurrentTimeChanged: (Long) -> Unit = {},
+    selectedWatermarkId: String? = null,
+    onSelectWatermark: (String?) -> Unit = {},
+    onUpdateWatermarkTransform: (id: String, posXPercent: Float, posYPercent: Float, fontSizePx: Float) -> Unit = { _, _, _, _ -> },
+    onUpdateWatermarkOpacity: (id: String, opacity: Float) -> Unit = { _, _ -> },
+    onResetWatermarkPosition: (id: String) -> Unit = {}
 ) {
     val context = LocalContext.current
     val hostView = LocalView.current
@@ -186,6 +199,7 @@ fun PreviewPanel(
     // Interactive Layer Selection (Video vs Text) + Magnetic Center Snap & Framing Guide State
     var editLayer by remember { mutableStateOf(PreviewEditLayer.VIDEO) }
     val captionBoundsHolder = remember { CaptionBoundsHolder() }
+    val watermarkBoundsHolder = remember { WatermarkBoundsHolder() }
     var isAdjustingLayer by remember { mutableStateOf(false) }
     var snappedCenterX by remember { mutableStateOf(false) }
     var snappedCenterY by remember { mutableStateOf(false) }
@@ -752,6 +766,23 @@ fun PreviewPanel(
     val latestOnUpdateCaptionTransform by rememberUpdatedState(onUpdateCaptionTransform)
     val latestOnUpdateCaptionMaxWidth by rememberUpdatedState(onUpdateCaptionMaxWidth)
     val latestOnResetCaptionPosition by rememberUpdatedState(onResetCaptionPosition)
+    val latestWatermarks by rememberUpdatedState(state.watermarks)
+    val latestSelectedWatermarkId by rememberUpdatedState(selectedWatermarkId)
+    val latestOnSelectWatermark by rememberUpdatedState(onSelectWatermark)
+    val latestOnUpdateWatermarkTransform by rememberUpdatedState(onUpdateWatermarkTransform)
+    val latestOnResetWatermarkPosition by rememberUpdatedState(onResetWatermarkPosition)
+
+    val enabledWatermarks = remember(state.watermarks) {
+        state.watermarks.filter { it.enabled && it.text.isNotBlank() }
+    }
+    val activeSelectedWatermark = remember(enabledWatermarks, selectedWatermarkId) {
+        enabledWatermarks.firstOrNull { it.id == selectedWatermarkId } ?: enabledWatermarks.firstOrNull()
+    }
+    LaunchedEffect(enabledWatermarks.isEmpty()) {
+        if (enabledWatermarks.isEmpty() && editLayer == PreviewEditLayer.WATERMARK) {
+            editLayer = PreviewEditLayer.VIDEO
+        }
+    }
 
     val overlayTimeMs = if (isPlaying) currentTimeMs else currentTimeMs + idleEffectClockMs
     val activeVoiceSegment = remember(plan.isVoiceSynced, plan.voiceSegments, currentTimeMs) {
@@ -847,6 +878,21 @@ fun PreviewPanel(
                                 val firstDown = awaitFirstDown(requireUnconsumed = false)
                                 val downPos = firstDown.position
                                 val bounds = captionBoundsHolder.bounds
+                                val wmBoundsMap = watermarkBoundsHolder.boundsById
+                                val enabledWmsNow = latestWatermarks.filter { it.enabled && it.text.isNotBlank() }
+                                val currentWmNow = enabledWmsNow.firstOrNull { it.id == latestSelectedWatermarkId }
+                                    ?: enabledWmsNow.firstOrNull()
+                                val currentWmBounds = currentWmNow?.let { wmBoundsMap[it.id] }
+
+                                val hitWmResizeHandle = !latestIsPlaying &&
+                                    latestEditLayer == PreviewEditLayer.WATERMARK &&
+                                    currentWmBounds != null &&
+                                    hypot(downPos.x - currentWmBounds.right, downPos.y - currentWmBounds.bottom) <= handleHitRadiusPx
+
+                                val hitWmResetHandle = !latestIsPlaying &&
+                                    latestEditLayer == PreviewEditLayer.WATERMARK &&
+                                    currentWmBounds != null &&
+                                    hypot(downPos.x - currentWmBounds.left, downPos.y - currentWmBounds.top) <= handleHitRadiusPx
 
                                 val hitResizeHandle = !latestIsPlaying &&
                                     latestEditLayer == PreviewEditLayer.TEXT &&
@@ -868,19 +914,41 @@ fun PreviewPanel(
                                     bounds != null &&
                                     hypot(downPos.x - bounds.left, downPos.y - bounds.centerY) <= handleHitRadiusPx
 
+                                val hitWatermarkItem = enabledWmsNow.asReversed().firstOrNull { wm ->
+                                    val wb = wmBoundsMap[wm.id] ?: return@firstOrNull false
+                                    downPos.x in (wb.left - textBoxSlopPx)..(wb.right + textBoxSlopPx) &&
+                                        downPos.y in (wb.top - textBoxSlopPx)..(wb.bottom + textBoxSlopPx)
+                                }
+
                                 val hitTextBox = bounds != null &&
                                     downPos.x in (bounds.left - textBoxSlopPx)..(bounds.right + textBoxSlopPx) &&
                                     downPos.y in (bounds.top - textBoxSlopPx)..(bounds.bottom + textBoxSlopPx)
 
+                                val targetWmForGesture = when {
+                                    hitWmResizeHandle || hitWmResetHandle -> currentWmNow
+                                    hitWatermarkItem != null -> hitWatermarkItem
+                                    latestEditLayer == PreviewEditLayer.WATERMARK -> currentWmNow
+                                    else -> null
+                                }
+                                val targetWmBounds = targetWmForGesture?.let { wmBoundsMap[it.id] }
+
                                 val gestureMode = when {
+                                    hitWmResizeHandle && targetWmForGesture != null -> ActiveGestureMode.RESIZE_WATERMARK
+                                    hitWmResetHandle && targetWmForGesture != null -> ActiveGestureMode.TAP_RESET_WATERMARK
                                     hitResizeHandle -> ActiveGestureMode.RESIZE_TEXT
                                     hitRightSideHandle || hitLeftSideHandle -> ActiveGestureMode.RESIZE_TEXT_WIDTH
                                     hitResetHandle -> ActiveGestureMode.TAP_RESET_TEXT
+                                    hitWatermarkItem != null -> {
+                                        editLayer = PreviewEditLayer.WATERMARK
+                                        latestOnSelectWatermark(hitWatermarkItem.id)
+                                        ActiveGestureMode.DRAG_WATERMARK
+                                    }
                                     hitTextBox -> {
                                         editLayer = PreviewEditLayer.TEXT
                                         ActiveGestureMode.DRAG_TEXT
                                     }
-                                    latestEditLayer == PreviewEditLayer.TEXT -> ActiveGestureMode.TAP_OUTSIDE_TEXT
+                                    latestEditLayer == PreviewEditLayer.TEXT || latestEditLayer == PreviewEditLayer.WATERMARK ->
+                                        ActiveGestureMode.TAP_OUTSIDE_TEXT
                                     else -> ActiveGestureMode.DRAG_VIDEO
                                 }
 
@@ -892,6 +960,13 @@ fun PreviewPanel(
                                 val resizeCenterX = bounds?.centerX ?: (latestFrameW / 2f)
                                 val resizeCenterY = bounds?.centerY ?: (latestFrameH / 2f)
                                 val resizeStartDist = hypot(downPos.x - resizeCenterX, downPos.y - resizeCenterY).coerceAtLeast(24f)
+
+                                var rawWmX = targetWmForGesture?.posXPercent ?: 50f
+                                var rawWmY = targetWmForGesture?.posYPercent ?: 14f
+                                var rawWmSize = targetWmForGesture?.fontSizePx ?: 56f
+                                val wmResizeCenterX = targetWmBounds?.centerX ?: (latestFrameW / 2f)
+                                val wmResizeCenterY = targetWmBounds?.centerY ?: (latestFrameH / 2f)
+                                val wmResizeStartDist = hypot(downPos.x - wmResizeCenterX, downPos.y - wmResizeCenterY).coerceAtLeast(20f)
 
                                 var rawVidPanX = startClip?.panX ?: 0f
                                 var rawVidPanY = startClip?.panY ?: 0f
@@ -912,10 +987,55 @@ fun PreviewPanel(
                                     if (activeMode == ActiveGestureMode.TAP_OUTSIDE_TEXT &&
                                         (totalDragDist > 8f || abs(zoom - 1f) > 0.015f)
                                     ) {
-                                        activeMode = ActiveGestureMode.DRAG_TEXT
+                                        activeMode = if (latestEditLayer == PreviewEditLayer.WATERMARK && targetWmForGesture != null) {
+                                            ActiveGestureMode.DRAG_WATERMARK
+                                        } else {
+                                            ActiveGestureMode.DRAG_TEXT
+                                        }
                                     }
 
                                     when (activeMode) {
+                                        ActiveGestureMode.RESIZE_WATERMARK -> {
+                                            val wm = targetWmForGesture
+                                            if (wm != null) {
+                                                val curPos = pressedChanges.first().position
+                                                val curDist = hypot(curPos.x - wmResizeCenterX, curPos.y - wmResizeCenterY).coerceAtLeast(14f)
+                                                val nextSize = (wm.fontSizePx * (curDist / wmResizeStartDist)).coerceIn(24f, 180f)
+                                                isAdjustingLayer = true
+                                                lastGestureAtMs = System.currentTimeMillis()
+                                                latestOnUpdateWatermarkTransform(wm.id, wm.posXPercent, wm.posYPercent, nextSize)
+                                                event.changes.forEach { if (it.positionChanged()) it.consume() }
+                                            }
+                                        }
+
+                                        ActiveGestureMode.DRAG_WATERMARK -> {
+                                            val wm = targetWmForGesture
+                                            if (wm != null && (pan != Offset.Zero || abs(zoom - 1f) > 0.002f)) {
+                                                isAdjustingLayer = true
+                                                lastGestureAtMs = System.currentTimeMillis()
+
+                                                rawWmX = (rawWmX + (pan.x / max(1f, latestFrameW)) * 100f).coerceIn(5f, 95f)
+                                                rawWmY = (rawWmY + (pan.y / max(1f, latestFrameH)) * 100f).coerceIn(5f, 95f)
+                                                rawWmSize = (rawWmSize * zoom).coerceIn(24f, 180f)
+
+                                                val hitCenterX = abs(rawWmX - 50f) < 2.8f
+                                                val hitCenterY = abs(rawWmY - 50f) < 2.8f
+                                                if ((hitCenterX && !snappedCenterX) || (hitCenterY && !snappedCenterY)) {
+                                                    try {
+                                                        hostView.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+                                                    } catch (_: Throwable) {
+                                                    }
+                                                }
+                                                snappedCenterX = hitCenterX
+                                                snappedCenterY = hitCenterY
+
+                                                val outX = if (hitCenterX) 50f else rawWmX
+                                                val outY = if (hitCenterY) 50f else rawWmY
+                                                latestOnUpdateWatermarkTransform(wm.id, outX, outY, rawWmSize)
+                                                event.changes.forEach { if (it.positionChanged()) it.consume() }
+                                            }
+                                        }
+
                                         ActiveGestureMode.RESIZE_TEXT -> {
                                             val curPos = pressedChanges.first().position
                                             val curDist = hypot(curPos.x - resizeCenterX, curPos.y - resizeCenterY).coerceAtLeast(16f)
@@ -994,6 +1114,7 @@ fun PreviewPanel(
                                         }
 
                                         ActiveGestureMode.TAP_RESET_TEXT,
+                                        ActiveGestureMode.TAP_RESET_WATERMARK,
                                         ActiveGestureMode.TAP_OUTSIDE_TEXT -> Unit
                                     }
                                 } while (event.changes.any { it.pressed })
@@ -1006,6 +1127,15 @@ fun PreviewPanel(
                                             } catch (_: Throwable) {
                                             }
                                             latestOnResetCaptionPosition()
+                                        }
+                                        ActiveGestureMode.TAP_RESET_WATERMARK -> {
+                                            targetWmForGesture?.let { wm ->
+                                                try {
+                                                    hostView.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+                                                } catch (_: Throwable) {
+                                                }
+                                                latestOnResetWatermarkPosition(wm.id)
+                                            }
                                         }
                                         ActiveGestureMode.TAP_OUTSIDE_TEXT -> {
                                             editLayer = PreviewEditLayer.VIDEO
@@ -1241,7 +1371,7 @@ fun PreviewPanel(
                         }
                         captionBoundsHolder.bounds = drawnBounds
 
-                        if (state.watermarks.isNotEmpty()) {
+                        watermarkBoundsHolder.boundsById = if (state.watermarks.isNotEmpty()) {
                             OverlayCanvasRenderer.drawWatermarks(
                                 canvas = nativeCanvas,
                                 width = canvasW,
@@ -1253,6 +1383,8 @@ fun PreviewPanel(
                                 globalTimeMs = effectiveGlobalMs,
                                 applyCanvasBlendMode = true
                             )
+                        } else {
+                            emptyMap()
                         }
 
                         if (activeClip != null && size.width > 1f && size.height > 1f) {
@@ -1385,6 +1517,96 @@ fun PreviewPanel(
                             )
                         }
 
+                        val selectedWmBounds = if (editLayer == PreviewEditLayer.WATERMARK && !isPlaying) {
+                            activeSelectedWatermark?.let { watermarkBoundsHolder.boundsById[it.id] }
+                        } else null
+
+                        if (selectedWmBounds != null) {
+                            val wmBoxColor = Color(0xFFFFD166)
+                            val rad = 8.dp.toPx()
+                            drawRoundRect(
+                                color = wmBoxColor.copy(alpha = 0.94f),
+                                topLeft = Offset(selectedWmBounds.left, selectedWmBounds.top),
+                                size = Size(selectedWmBounds.width, selectedWmBounds.height),
+                                cornerRadius = CornerRadius(rad, rad),
+                                style = Stroke(width = 1.6.dp.toPx())
+                            )
+
+                            val resetCenter = Offset(selectedWmBounds.left, selectedWmBounds.top)
+                            val rSmall = 10.dp.toPx()
+                            drawCircle(color = Color(0xE614141C), radius = rSmall, center = resetCenter)
+                            drawCircle(
+                                color = wmBoxColor,
+                                radius = rSmall,
+                                center = resetCenter,
+                                style = Stroke(width = 1.3.dp.toPx())
+                            )
+                            val crossR = 3.8.dp.toPx()
+                            drawLine(
+                                color = Color.White,
+                                start = Offset(resetCenter.x - crossR, resetCenter.y),
+                                end = Offset(resetCenter.x + crossR, resetCenter.y),
+                                strokeWidth = 1.4.dp.toPx(),
+                                cap = StrokeCap.Round
+                            )
+                            drawLine(
+                                color = Color.White,
+                                start = Offset(resetCenter.x, resetCenter.y - crossR),
+                                end = Offset(resetCenter.x, resetCenter.y + crossR),
+                                strokeWidth = 1.4.dp.toPx(),
+                                cap = StrokeCap.Round
+                            )
+
+                            val resizeCenter = Offset(selectedWmBounds.right, selectedWmBounds.bottom)
+                            val rBig = 11.dp.toPx()
+                            drawCircle(color = wmBoxColor, radius = rBig, center = resizeCenter)
+                            drawCircle(
+                                color = Color(0xFF130B12),
+                                radius = rBig,
+                                center = resizeCenter,
+                                style = Stroke(width = 1.2.dp.toPx())
+                            )
+                            val arrowD = 4.2.dp.toPx()
+                            val arrowHead = 2.5.dp.toPx()
+                            val arrowStroke = 1.6.dp.toPx()
+                            val darkInk = Color(0xFF130B12)
+                            drawLine(
+                                color = darkInk,
+                                start = Offset(resizeCenter.x - arrowD, resizeCenter.y - arrowD),
+                                end = Offset(resizeCenter.x + arrowD, resizeCenter.y + arrowD),
+                                strokeWidth = arrowStroke,
+                                cap = StrokeCap.Round
+                            )
+                            drawLine(
+                                color = darkInk,
+                                start = Offset(resizeCenter.x - arrowD, resizeCenter.y - arrowD),
+                                end = Offset(resizeCenter.x - arrowD + arrowHead, resizeCenter.y - arrowD),
+                                strokeWidth = arrowStroke,
+                                cap = StrokeCap.Round
+                            )
+                            drawLine(
+                                color = darkInk,
+                                start = Offset(resizeCenter.x - arrowD, resizeCenter.y - arrowD),
+                                end = Offset(resizeCenter.x - arrowD, resizeCenter.y - arrowD + arrowHead),
+                                strokeWidth = arrowStroke,
+                                cap = StrokeCap.Round
+                            )
+                            drawLine(
+                                color = darkInk,
+                                start = Offset(resizeCenter.x + arrowD, resizeCenter.y + arrowD),
+                                end = Offset(resizeCenter.x + arrowD - arrowHead, resizeCenter.y + arrowD),
+                                strokeWidth = arrowStroke,
+                                cap = StrokeCap.Round
+                            )
+                            drawLine(
+                                color = darkInk,
+                                start = Offset(resizeCenter.x + arrowD, resizeCenter.y + arrowD),
+                                end = Offset(resizeCenter.x + arrowD, resizeCenter.y + arrowD - arrowHead),
+                                strokeWidth = arrowStroke,
+                                cap = StrokeCap.Round
+                            )
+                        }
+
                         if (isAdjustingLayer) {
                             val guideStroke = 1.2.dp.toPx()
                             if (snappedCenterX) {
@@ -1453,6 +1675,14 @@ fun PreviewPanel(
                         FramingChip("Text", highlight = editLayer == PreviewEditLayer.TEXT) {
                             editLayer = PreviewEditLayer.TEXT
                         }
+                        if (enabledWatermarks.isNotEmpty()) {
+                            FramingChip("WM", highlight = editLayer == PreviewEditLayer.WATERMARK) {
+                                editLayer = PreviewEditLayer.WATERMARK
+                                if (activeSelectedWatermark != null) {
+                                    onSelectWatermark(activeSelectedWatermark.id)
+                                }
+                            }
+                        }
                         if (snappedCenterX || snappedCenterY) {
                             Text(
                                 text = if (snappedCenterX && snappedCenterY) "Center ✓" else "Snap ✓",
@@ -1487,7 +1717,28 @@ fun PreviewPanel(
                         horizontalArrangement = Arrangement.spacedBy(4.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        if (editLayer == PreviewEditLayer.TEXT) {
+                        if (editLayer == PreviewEditLayer.WATERMARK && activeSelectedWatermark != null) {
+                            val wm = activeSelectedWatermark
+                            FramingChip("A-") {
+                                onUpdateWatermarkTransform(
+                                    wm.id,
+                                    wm.posXPercent,
+                                    wm.posYPercent,
+                                    (wm.fontSizePx - 6f).coerceIn(24f, 180f)
+                                )
+                            }
+                            FramingChip("A+") {
+                                onUpdateWatermarkTransform(
+                                    wm.id,
+                                    wm.posXPercent,
+                                    wm.posYPercent,
+                                    (wm.fontSizePx + 6f).coerceIn(24f, 180f)
+                                )
+                            }
+                            FramingChip("Center") {
+                                onResetWatermarkPosition(wm.id)
+                            }
+                        } else if (editLayer == PreviewEditLayer.TEXT) {
                             FramingChip("A-") {
                                 onUpdateCaptionTransform(
                                     state.style.posXPercent,
@@ -1511,6 +1762,45 @@ fun PreviewPanel(
                         } else if (depthMaskActive) {
                             BadgePill("Depth AI")
                         }
+                    }
+                }
+
+                if (editLayer == PreviewEditLayer.WATERMARK && activeSelectedWatermark != null) {
+                    val wm = activeSelectedWatermark
+                    val wmIndex = enabledWatermarks.indexOfFirst { it.id == wm.id }.coerceAtLeast(0)
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .border(1.dp, Color(0xFFFFD166).copy(alpha = 0.55f), RoundedCornerShape(9.dp))
+                            .background(PanelAlt, RoundedCornerShape(9.dp))
+                            .padding(horizontal = 8.dp, vertical = 2.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Text(
+                            text = "WM #${wmIndex + 1} Opacity",
+                            color = Color(0xFFFFD166),
+                            fontSize = 10.sp,
+                            fontWeight = FontWeight.Bold
+                        )
+                        Slider(
+                            value = wm.opacity,
+                            onValueChange = { v -> onUpdateWatermarkOpacity(wm.id, v) },
+                            valueRange = 10f..100f,
+                            colors = SliderDefaults.colors(
+                                thumbColor = Color(0xFFFFD166),
+                                activeTrackColor = Color(0xFFFFD166)
+                            ),
+                            modifier = Modifier
+                                .weight(1f)
+                                .height(26.dp)
+                        )
+                        Text(
+                            text = "${wm.opacity.roundToInt()}%",
+                            color = TextPrimary,
+                            fontSize = 10.sp,
+                            fontWeight = FontWeight.Bold
+                        )
                     }
                 }
             } else {
