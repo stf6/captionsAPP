@@ -29,12 +29,61 @@ data class GalleryFolderBucket(
     val count: Int
 )
 
-// Fast in-app MediaStore video gallery loader + bounded LRU thumbnail cache (solves missing
-// thumbnails in HyperOS/MIUI/Android system file pickers while supporting 60+ multi-select).
+data class GalleryPickerMemory(
+    val folderName: String = "All",
+    val firstVisibleItemIndex: Int = 0,
+    val firstVisibleItemScrollOffset: Int = 0
+)
+
+// Fast in-app MediaStore video gallery loader + bounded LRU thumbnail cache +
+// persisted folder/scroll memory so reopening the picker lands right where you left off.
 object MediaGalleryLoader {
+
+    private const val PREFS_NAME = "captionsapp_gallery_picker_v1"
+    private const val KEY_FOLDER = "last_folder"
+    private const val KEY_SCROLL_INDEX = "last_scroll_index"
+    private const val KEY_SCROLL_OFFSET = "last_scroll_offset"
+
+    @Volatile
+    private var inMemoryPickerState: GalleryPickerMemory? = null
 
     private val thumbCache = object : LruCache<Long, Bitmap>(22 * 1024 * 1024) {
         override fun sizeOf(key: Long, value: Bitmap): Int = value.byteCount
+    }
+
+    fun loadPickerMemory(context: Context): GalleryPickerMemory {
+        inMemoryPickerState?.let { return it }
+        val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        val restored = GalleryPickerMemory(
+            folderName = prefs.getString(KEY_FOLDER, "All") ?: "All",
+            firstVisibleItemIndex = prefs.getInt(KEY_SCROLL_INDEX, 0).coerceAtLeast(0),
+            firstVisibleItemScrollOffset = prefs.getInt(KEY_SCROLL_OFFSET, 0).coerceAtLeast(0)
+        )
+        inMemoryPickerState = restored
+        return restored
+    }
+
+    fun savePickerMemory(
+        context: Context,
+        folderName: String,
+        firstVisibleItemIndex: Int,
+        firstVisibleItemScrollOffset: Int
+    ) {
+        val clean = GalleryPickerMemory(
+            folderName = folderName.ifBlank { "All" },
+            firstVisibleItemIndex = firstVisibleItemIndex.coerceAtLeast(0),
+            firstVisibleItemScrollOffset = firstVisibleItemScrollOffset.coerceAtLeast(0)
+        )
+        inMemoryPickerState = clean
+        try {
+            context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+                .edit()
+                .putString(KEY_FOLDER, clean.folderName)
+                .putInt(KEY_SCROLL_INDEX, clean.firstVisibleItemIndex)
+                .putInt(KEY_SCROLL_OFFSET, clean.firstVisibleItemScrollOffset)
+                .apply()
+        } catch (_: Throwable) {
+        }
     }
 
     fun getCachedThumbnail(videoId: Long): Bitmap? = thumbCache.get(videoId)

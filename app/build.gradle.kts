@@ -12,8 +12,8 @@ android {
         applicationId = "com.captionsapp.studio"
         minSdk = 26
         targetSdk = 35
-        versionCode = 9
-        versionName = "0.6.0-textfx-gallery"
+        versionCode = 10
+        versionName = "0.6.1-whisper-qol"
     }
 
     buildTypes {
@@ -67,7 +67,6 @@ dependencies {
     implementation("androidx.media3:media3-ui:$media3Version")
     implementation("androidx.media3:media3-common:$media3Version")
 
-    // Offline on-device English Speech-to-Text with word-level timestamps (16KB page-size compliant)
-    implementation("net.java.dev.jna:jna:5.18.1@aar")
-    implementation("com.alphacephei:vosk-android:0.3.75@aar")
+    // Offline on-device Whisper (whisper.cpp, arm64-v8a NEON, 16KB aligned, zero censoring)
+    implementation("dev.ffmpegkit-maintained:whisper-android:1.0.0")
 }

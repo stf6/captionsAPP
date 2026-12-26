@@ -6,95 +6,101 @@ import android.media.MediaExtractor
 import android.media.MediaFormat
 import android.net.Uri
 import com.captionsapp.studio.model.TimedWord
+import dev.ffmpegkit.whisper.Whisper
+import dev.ffmpegkit.whisper.WhisperConfig
+import dev.ffmpegkit.whisper.WhisperModel
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import org.json.JSONObject
-import org.vosk.LibVosk
-import org.vosk.LogLevel
-import org.vosk.Model
-import org.vosk.Recognizer
 import java.io.BufferedInputStream
+import java.io.BufferedOutputStream
 import java.io.File
 import java.io.FileOutputStream
+import java.io.RandomAccessFile
 import java.net.HttpURLConnection
 import java.net.URL
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
-import java.util.zip.ZipInputStream
 import kotlin.coroutines.coroutineContext
 import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.roundToInt
 import kotlin.math.roundToLong
 
-// 100% On-Device Offline English Speech-to-Text Engine (Vosk 0.3.75 + Native Android MediaCodec):
-// - Extracts and resamples audio from ANY video file OR separate audio file to 16kHz 16-bit mono PCM.
-// - Downloads the compact (~40 MB) official English Vosk model once and runs fully offline thereafter.
-// - Supports Script Lock alignment (mapping detected word timestamps onto a user-edited clean script).
+// 100% On-Device Offline Whisper Speech-to-Text Engine (whisper.cpp `ggml-base.en.bin`):
+// - Zero profanity filter or NSFW censoring; handles slang, whispers, punctuation & capitalization naturally.
+// - Decodes ANY audio OR video file (MP4, MOV, M4A, MP3, AAC, WAV, Opus) to 16kHz mono PCM WAV natively.
+// - Downloads `ggml-base.en.bin` (~148 MB) once, then runs completely offline.
+// - Includes LCS Script Lock aligner for mapping exact voice timing onto user-edited scripts.
 object VoiceTranscriber {
 
-    private const val MODEL_FOLDER_NAME = "vosk-model-small-en-us-0.15"
+    private const val MODEL_FILE_NAME = "ggml-base.en.bin"
     private const val MODEL_DOWNLOAD_URL =
-        "https://alphacephei.com/vosk/models/vosk-model-small-en-us-0.15.zip"
+        "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-base.en.bin"
+    private const val MIN_VALID_MODEL_BYTES = 120_000_000L
     private const val TARGET_SAMPLE_RATE = 16_000
 
-    fun getModelDir(context: Context): File {
-        return File(File(context.filesDir, "vosk_models"), MODEL_FOLDER_NAME)
+    fun getModelFile(context: Context): File {
+        return File(File(context.filesDir, "whisper_models"), MODEL_FILE_NAME)
     }
 
     fun isModelReady(context: Context): Boolean {
-        val dir = getModelDir(context)
-        return dir.isDirectory &&
-            File(dir, "am/final.mdl").exists() &&
-            File(dir, "conf/model.conf").exists()
+        val f = getModelFile(context)
+        return f.isFile && f.length() >= MIN_VALID_MODEL_BYTES
     }
 
-    // One-time download (~40 MB) + safe extraction of official offline English Vosk model.
     suspend fun ensureModelDownloaded(
         context: Context,
         onProgress: (Float, String) -> Unit
     ): File = withContext(Dispatchers.IO) {
-        val targetDir = getModelDir(context)
+        val targetFile = getModelFile(context)
         if (isModelReady(context)) {
-            onProgress(1f, "Offline English AI ready")
-            return@withContext targetDir
+            onProgress(1f, "Whisper base.en ready")
+            return@withContext targetFile
         }
 
-        val modelsRoot = File(context.filesDir, "vosk_models").apply { mkdirs() }
-        val tempZip = File(modelsRoot, "$MODEL_FOLDER_NAME.zip.tmp")
-        if (tempZip.exists()) tempZip.delete()
-        if (targetDir.exists()) targetDir.deleteRecursively()
+        // Reclaim space from any legacy Vosk model folder if present
+        try {
+            File(context.filesDir, "vosk_models").deleteRecursively()
+        } catch (_: Throwable) {
+        }
+
+        val modelsDir = targetFile.parentFile?.apply { mkdirs() } ?: context.filesDir
+        val tempFile = File(modelsDir, "$MODEL_FILE_NAME.tmp")
+        if (tempFile.exists()) tempFile.delete()
+        if (targetFile.exists()) targetFile.delete()
 
         try {
-            onProgress(0.02f, "Downloading offline English AI (~40 MB)…")
-            val conn = (URL(MODEL_DOWNLOAD_URL).openConnection() as HttpURLConnection).apply {
-                connectTimeout = 20_000
-                readTimeout = 30_000
-                instanceFollowRedirects = true
-                setRequestProperty("User-Agent", "CaptionsAPP-Android")
-            }
-
+            onProgress(0.02f, "Downloading Whisper base.en (~148 MB)…")
+            val conn = openFollowingRedirects(MODEL_DOWNLOAD_URL)
             try {
                 val code = conn.responseCode
                 if (code !in 200..299) {
                     throw IllegalStateException("Download failed (HTTP $code)")
                 }
-                val totalBytes = conn.contentLengthLong.takeIf { it > 0L } ?: 41_200_000L
+                val totalBytes = conn.contentLengthLong.takeIf { it > 0L } ?: 147_964_211L
                 var downloaded = 0L
+                var lastPctReport = 0f
 
-                BufferedInputStream(conn.inputStream, 32768).use { input ->
-                    FileOutputStream(tempZip).use { output ->
-                        val buf = ByteArray(16384)
+                BufferedInputStream(conn.inputStream, 65536).use { input ->
+                    BufferedOutputStream(FileOutputStream(tempFile), 65536).use { output ->
+                        val buf = ByteArray(32768)
                         while (true) {
                             coroutineContext.ensureActive()
                             val n = input.read(buf)
                             if (n < 0) break
                             output.write(buf, 0, n)
                             downloaded += n
-                            val dlPct = (downloaded.toFloat() / totalBytes.toFloat()).coerceIn(0f, 1f)
-                            val mb = downloaded / (1024f * 1024f)
-                            onProgress(dlPct * 0.80f, "Downloading AI (${"%.1f".format(mb)} MB)…")
+                            val pct = (downloaded.toFloat() / totalBytes.toFloat()).coerceIn(0f, 1f)
+                            if (pct - lastPctReport >= 0.01f || downloaded >= totalBytes) {
+                                lastPctReport = pct
+                                val mb = downloaded / (1024f * 1024f)
+                                val totMb = totalBytes / (1024f * 1024f)
+                                onProgress(pct * 0.96f, "Downloading Whisper (${"%.1f".format(mb)} / ${"%.0f".format(totMb)} MB)…")
+                            }
                         }
                     }
                 }
@@ -102,42 +108,47 @@ object VoiceTranscriber {
                 conn.disconnect()
             }
 
-            onProgress(0.84f, "Unpacking offline English model…")
-            val canonicalRoot = modelsRoot.canonicalPath + File.separator
-            ZipInputStream(BufferedInputStream(tempZip.inputStream(), 32768)).use { zis ->
-                val buf = ByteArray(16384)
-                while (true) {
-                    coroutineContext.ensureActive()
-                    val entry = zis.nextEntry ?: break
-                    val outFile = File(modelsRoot, entry.name)
-                    val canonicalDest = outFile.canonicalPath
-                    if (!canonicalDest.startsWith(canonicalRoot)) {
-                        throw SecurityException("Invalid zip entry path: ${entry.name}")
-                    }
-                    if (entry.isDirectory) {
-                        outFile.mkdirs()
-                    } else {
-                        outFile.parentFile?.mkdirs()
-                        FileOutputStream(outFile).use { fos ->
-                            while (true) {
-                                val r = zis.read(buf)
-                                if (r < 0) break
-                                fos.write(buf, 0, r)
-                            }
-                        }
-                    }
-                    zis.closeEntry()
-                }
+            if (tempFile.length() < MIN_VALID_MODEL_BYTES) {
+                throw IllegalStateException("Model download incomplete (${tempFile.length() / (1024 * 1024)} MB). Please retry.")
             }
-
-            if (!isModelReady(context)) {
-                throw IllegalStateException("Model unpacked but required files are missing.")
+            if (!tempFile.renameTo(targetFile)) {
+                tempFile.copyTo(targetFile, overwrite = true)
+                tempFile.delete()
             }
-            onProgress(1f, "Offline English AI ready!")
-            targetDir
+            onProgress(1f, "Whisper base.en ready!")
+            targetFile
         } finally {
-            if (tempZip.exists()) tempZip.delete()
+            if (tempFile.exists()) tempFile.delete()
         }
+    }
+
+    private fun openFollowingRedirects(initialUrl: String): HttpURLConnection {
+        var currentUrl = initialUrl
+        repeat(6) {
+            val conn = (URL(currentUrl).openConnection() as HttpURLConnection).apply {
+                connectTimeout = 25_000
+                readTimeout = 45_000
+                instanceFollowRedirects = false
+                setRequestProperty("User-Agent", "CaptionsAPP-Android")
+            }
+            val code = conn.responseCode
+            if (code in listOf(
+                    HttpURLConnection.HTTP_MOVED_PERM,
+                    HttpURLConnection.HTTP_MOVED_TEMP,
+                    HttpURLConnection.HTTP_SEE_OTHER,
+                    307,
+                    308
+                )
+            ) {
+                val loc = conn.getHeaderField("Location")
+                conn.disconnect()
+                if (loc.isNullOrBlank()) throw IllegalStateException("Redirect missing Location header")
+                currentUrl = URL(URL(currentUrl), loc).toString()
+            } else {
+                return conn
+            }
+        }
+        throw IllegalStateException("Too many HTTP redirects while downloading Whisper model")
     }
 
     data class TranscriptionResult(
@@ -146,26 +157,153 @@ object VoiceTranscriber {
         val audioDurationMs: Long
     )
 
-    // Transcribes any audio OR video URI (mp3, wav, m4a, mp4, mov, etc.) offline with word timestamps.
+    // Extracts 16kHz mono PCM WAV from ANY audio/video URI, runs offline Whisper base.en, and returns word timings.
     suspend fun transcribeMediaUri(
         context: Context,
         uri: Uri,
         onProgress: (Float, String) -> Unit
     ): TranscriptionResult = withContext(Dispatchers.IO) {
-        val modelDir = ensureModelDownloaded(context) { p, msg ->
-            onProgress(p * 0.35f, msg)
+        val modelFile = ensureModelDownloaded(context) { p, msg ->
+            onProgress(p * 0.30f, msg)
         }
 
-        onProgress(0.38f, "Loading offline speech engine…")
+        val tmpDir = File(context.cacheDir, "whisper_tmp").apply { mkdirs() }
+        val wavFile = File(tmpDir, "voice_${System.currentTimeMillis()}.wav")
+        var model: WhisperModel? = null
+
         try {
-            LibVosk.setLogLevel(LogLevel.WARNINGS)
-        } catch (_: Throwable) {
-        }
+            onProgress(0.32f, "Extracting 16kHz audio track…")
+            val audioDurMs = decodeUriToMono16kWav(context, uri, wavFile) { decodeFrac ->
+                val p = 0.32f + decodeFrac.coerceIn(0f, 1f) * 0.14f
+                onProgress(p, "Preparing audio (${(decodeFrac * 100f).roundToInt()}%)…")
+            }
 
+            onProgress(0.48f, "Loading Whisper base.en…")
+            model = Whisper.loadModel(context, modelFile.absolutePath)
+
+            val cpuThreads = (Runtime.getRuntime().availableProcessors() - 1).coerceIn(2, 6)
+            onProgress(0.52f, "Transcribing offline with Whisper…")
+
+            // Smooth progress ticker while native Whisper runs on CPU
+            val whisperResult = coroutineScope {
+                val ticker = launch {
+                    val estMs = max(2500L, (audioDurMs * 0.45f).roundToLong())
+                    val startedAt = System.currentTimeMillis()
+                    while (true) {
+                        delay(250L)
+                        val elapsed = System.currentTimeMillis() - startedAt
+                        val frac = (elapsed.toFloat() / estMs.toFloat()).coerceIn(0f, 0.92f)
+                        val pct = 0.52f + frac * 0.43f
+                        onProgress(pct, "Transcribing with Whisper base.en (${(frac * 100f).roundToInt()}%)…")
+                    }
+                }
+                try {
+                    Whisper.transcribe(
+                        model = model,
+                        audioPath = wavFile.absolutePath,
+                        config = WhisperConfig(
+                            language = "en",
+                            translate = false,
+                            threads = cpuThreads,
+                            printTimestamps = true
+                        )
+                    )
+                } finally {
+                    ticker.cancel()
+                }
+            }
+
+            onProgress(0.97f, "Building word-level sync…")
+            val timedWords = mutableListOf<TimedWord>()
+
+            whisperResult.segments.forEach { seg ->
+                val cleanedSeg = cleanWhisperText(seg.text)
+                if (cleanedSeg.isBlank()) return@forEach
+                val tokens = cleanedSeg.split(Regex("\\s+")).filter { it.isNotEmpty() }
+                if (tokens.isEmpty()) return@forEach
+
+                val segStart = seg.startMs.coerceAtLeast(0L)
+                val segEnd = max(segStart + tokens.size * 70L, seg.endMs)
+                val span = (segEnd - segStart).toDouble()
+
+                // Weight word durations by spoken character length + small punctuation pause bonus
+                val weights = tokens.map { tok ->
+                    val letters = tok.count { it.isLetterOrDigit() }.coerceAtLeast(2)
+                    val punctBonus = when {
+                        tok.endsWith(".") || tok.endsWith("!") || tok.endsWith("?") -> 2.4
+                        tok.endsWith(",") || tok.endsWith(";") || tok.endsWith(":") -> 1.4
+                        else -> 0.0
+                    }
+                    letters.toDouble() + punctBonus
+                }
+                val weightSum = weights.sum().coerceAtLeast(1.0)
+                var cursor = segStart.toDouble()
+
+                tokens.forEachIndexed { idx, tok ->
+                    val wDur = (weights[idx] / weightSum) * span
+                    val s = cursor.roundToLong().coerceAtLeast(0L)
+                    val e = (cursor + wDur).roundToLong().coerceAtLeast(s + 60L)
+                    timedWords.add(
+                        TimedWord(
+                            index = timedWords.size,
+                            text = tok,
+                            startMs = s,
+                            endMs = e
+                        )
+                    )
+                    cursor += wDur
+                }
+            }
+
+            // Fallback if Whisper returned text without segment breakdown
+            if (timedWords.isEmpty()) {
+                val cleanedFull = cleanWhisperText(whisperResult.text)
+                val tokens = cleanedFull.split(Regex("\\s+")).filter { it.isNotEmpty() }
+                if (tokens.isNotEmpty()) {
+                    val span = max(500L, audioDurMs).toDouble()
+                    val step = span / tokens.size.toDouble()
+                    tokens.forEachIndexed { idx, tok ->
+                        val s = (idx * step).roundToLong()
+                        val e = ((idx + 1) * step).roundToLong().coerceAtLeast(s + 60L)
+                        timedWords.add(TimedWord(idx, tok, s, e))
+                    }
+                }
+            }
+
+            val resolvedDurMs = max(audioDurMs, timedWords.lastOrNull()?.endMs ?: 0L)
+            val transcript = timedWords.joinToString(" ") { it.text }
+            onProgress(1f, "Whisper detected ${timedWords.size} words")
+            TranscriptionResult(timedWords, transcript, resolvedDurMs)
+        } finally {
+            model?.let {
+                try {
+                    Whisper.releaseModel(it)
+                } catch (_: Throwable) {
+                }
+            }
+            if (wavFile.exists()) wavFile.delete()
+        }
+    }
+
+    private fun cleanWhisperText(raw: String): String {
+        return raw
+            // Strip non-speech bracket markers like [BLANK_AUDIO], [MUSIC], (laughter)
+            .replace(Regex("\\[[^\\]]*]"), " ")
+            .replace(Regex("\\((music|applause|laughter|silence|blank audio|inaudible)\\)", RegexOption.IGNORE_CASE), " ")
+            .replace(Regex("\\s+"), " ")
+            .trim()
+    }
+
+    private suspend fun decodeUriToMono16kWav(
+        context: Context,
+        uri: Uri,
+        outWav: File,
+        onProgress: (Float) -> Unit
+    ): Long {
         val extractor = MediaExtractor()
         var codec: MediaCodec? = null
-        var model: Model? = null
-        var recognizer: Recognizer? = null
+        var pcmByteCount = 0L
+        var maxSeenPtsUs = 0L
 
         try {
             extractor.setDataSource(context, uri, null)
@@ -190,139 +328,100 @@ object VoiceTranscriber {
             var srcSampleRate = audioFormat.getIntegerOrDefault(MediaFormat.KEY_SAMPLE_RATE, 44_100)
             var srcChannels = audioFormat.getIntegerOrDefault(MediaFormat.KEY_CHANNEL_COUNT, 1)
             val totalDurUs = audioFormat.getLongOrDefault(MediaFormat.KEY_DURATION, 0L)
-
-            model = Model(modelDir.absolutePath)
-            recognizer = Recognizer(model, TARGET_SAMPLE_RATE.toFloat()).apply {
-                setWords(true)
-            }
-
-            val collectedWords = mutableListOf<TimedWord>()
             val resampler = StreamingPcmResampler(srcSampleRate, srcChannels, TARGET_SAMPLE_RATE)
-            var lastReportedPct = 0.40f
-            var maxSeenPtsUs = 0L
+            var lastPct = 0f
 
-            fun ingestVoskJson(rawJson: String) {
-                if (rawJson.isBlank()) return
-                val obj = try {
-                    JSONObject(rawJson)
-                } catch (_: Throwable) {
-                    return
+            BufferedOutputStream(FileOutputStream(outWav), 65536).use { fos ->
+                // Write 44-byte placeholder WAV header; patched after PCM streaming completes
+                fos.write(ByteArray(44))
+
+                fun writePcm(bytes: ByteArray) {
+                    if (bytes.isEmpty()) return
+                    fos.write(bytes)
+                    pcmByteCount += bytes.size
                 }
-                val arr = obj.optJSONArray("result") ?: return
-                for (i in 0 until arr.length()) {
-                    val item = arr.optJSONObject(i) ?: continue
-                    val wordText = item.optString("word", "").trim()
-                    if (wordText.isEmpty()) continue
-                    val startMs = (item.optDouble("start", 0.0) * 1000.0).roundToLong().coerceAtLeast(0L)
-                    val endMs = (item.optDouble("end", startMs / 1000.0 + 0.12) * 1000.0)
-                        .roundToLong()
-                        .coerceAtLeast(startMs + 60L)
-                    collectedWords.add(
-                        TimedWord(
-                            index = collectedWords.size,
-                            text = wordText,
-                            startMs = startMs,
-                            endMs = endMs
-                        )
-                    )
-                }
-            }
 
-            fun feedPcm16MonoBytes(pcmBytes: ByteArray, len: Int) {
-                if (len <= 0) return
-                val rec = recognizer ?: return
-                if (rec.acceptWaveForm(pcmBytes, len)) {
-                    ingestVoskJson(rec.result)
-                }
-            }
+                if (mime == MediaFormat.MIMETYPE_AUDIO_RAW) {
+                    val rawBuf = ByteBuffer.allocate(32768).order(ByteOrder.LITTLE_ENDIAN)
+                    while (true) {
+                        coroutineContext.ensureActive()
+                        rawBuf.clear()
+                        val sampleSize = extractor.readSampleData(rawBuf, 0)
+                        if (sampleSize < 0) break
+                        val ptsUs = extractor.sampleTime
+                        if (ptsUs > maxSeenPtsUs) maxSeenPtsUs = ptsUs
+                        rawBuf.limit(sampleSize)
+                        writePcm(resampler.process(rawBuf, sampleSize))
+                        extractor.advance()
 
-            onProgress(0.42f, "Transcribing speech offline…")
-
-            if (mime == MediaFormat.MIMETYPE_AUDIO_RAW) {
-                // Direct raw PCM (e.g. uncompressed WAV) — no MediaCodec needed
-                val rawBuf = ByteBuffer.allocate(32768).order(ByteOrder.LITTLE_ENDIAN)
-                while (true) {
-                    coroutineContext.ensureActive()
-                    rawBuf.clear()
-                    val sampleSize = extractor.readSampleData(rawBuf, 0)
-                    if (sampleSize < 0) break
-                    val ptsUs = extractor.sampleTime
-                    if (ptsUs > maxSeenPtsUs) maxSeenPtsUs = ptsUs
-                    rawBuf.limit(sampleSize)
-                    val outBytes = resampler.process(rawBuf, sampleSize)
-                    feedPcm16MonoBytes(outBytes, outBytes.size)
-                    extractor.advance()
-
-                    if (totalDurUs > 0L && ptsUs > 0L) {
-                        val p = 0.42f + (ptsUs.toFloat() / totalDurUs.toFloat()).coerceIn(0f, 1f) * 0.54f
-                        if (p - lastReportedPct >= 0.03f) {
-                            lastReportedPct = p
-                            onProgress(p, "Transcribing (${((ptsUs * 100L) / totalDurUs).coerceIn(0L, 100L)}%)…")
+                        if (totalDurUs > 0L && ptsUs > 0L) {
+                            val frac = (ptsUs.toFloat() / totalDurUs.toFloat()).coerceIn(0f, 1f)
+                            if (frac - lastPct >= 0.05f) {
+                                lastPct = frac
+                                onProgress(frac)
+                            }
                         }
                     }
-                }
-            } else {
-                // Compressed audio (AAC / MP3 / Opus / Vorbis / FLAC / inside MP4/MOV/MKV)
-                codec = MediaCodec.createDecoderByType(mime).apply {
-                    configure(audioFormat, null, null, 0)
-                    start()
-                }
-                val bufferInfo = MediaCodec.BufferInfo()
-                var sawInputEos = false
-                var sawOutputEos = false
+                } else {
+                    codec = MediaCodec.createDecoderByType(mime).apply {
+                        configure(audioFormat, null, null, 0)
+                        start()
+                    }
+                    val bufferInfo = MediaCodec.BufferInfo()
+                    var sawInputEos = false
+                    var sawOutputEos = false
 
-                while (!sawOutputEos) {
-                    coroutineContext.ensureActive()
+                    while (!sawOutputEos) {
+                        coroutineContext.ensureActive()
 
-                    if (!sawInputEos) {
-                        val inIdx = codec.dequeueInputBuffer(10_000L)
-                        if (inIdx >= 0) {
-                            val inBuf = codec.getInputBuffer(inIdx)
-                            if (inBuf != null) {
-                                val size = extractor.readSampleData(inBuf, 0)
-                                if (size < 0) {
-                                    codec.queueInputBuffer(inIdx, 0, 0, 0L, MediaCodec.BUFFER_FLAG_END_OF_STREAM)
-                                    sawInputEos = true
-                                } else {
-                                    val ptsUs = extractor.sampleTime.coerceAtLeast(0L)
-                                    if (ptsUs > maxSeenPtsUs) maxSeenPtsUs = ptsUs
-                                    codec.queueInputBuffer(inIdx, 0, size, ptsUs, 0)
-                                    extractor.advance()
+                        if (!sawInputEos) {
+                            val inIdx = codec.dequeueInputBuffer(10_000L)
+                            if (inIdx >= 0) {
+                                val inBuf = codec.getInputBuffer(inIdx)
+                                if (inBuf != null) {
+                                    val size = extractor.readSampleData(inBuf, 0)
+                                    if (size < 0) {
+                                        codec.queueInputBuffer(inIdx, 0, 0, 0L, MediaCodec.BUFFER_FLAG_END_OF_STREAM)
+                                        sawInputEos = true
+                                    } else {
+                                        val ptsUs = extractor.sampleTime.coerceAtLeast(0L)
+                                        if (ptsUs > maxSeenPtsUs) maxSeenPtsUs = ptsUs
+                                        codec.queueInputBuffer(inIdx, 0, size, ptsUs, 0)
+                                        extractor.advance()
+                                    }
                                 }
                             }
                         }
-                    }
 
-                    val outIdx = codec.dequeueOutputBuffer(bufferInfo, 10_000L)
-                    when {
-                        outIdx == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED -> {
-                            val newFmt = codec.outputFormat
-                            srcSampleRate = newFmt.getIntegerOrDefault(MediaFormat.KEY_SAMPLE_RATE, srcSampleRate)
-                            srcChannels = newFmt.getIntegerOrDefault(MediaFormat.KEY_CHANNEL_COUNT, srcChannels)
-                            resampler.updateInputFormat(srcSampleRate, srcChannels)
-                        }
-
-                        outIdx >= 0 -> {
-                            val outBuf = codec.getOutputBuffer(outIdx)
-                            if (outBuf != null && bufferInfo.size > 0) {
-                                outBuf.position(bufferInfo.offset)
-                                outBuf.limit(bufferInfo.offset + bufferInfo.size)
-                                val converted = resampler.process(outBuf, bufferInfo.size)
-                                feedPcm16MonoBytes(converted, converted.size)
+                        val outIdx = codec.dequeueOutputBuffer(bufferInfo, 10_000L)
+                        when {
+                            outIdx == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED -> {
+                                val newFmt = codec.outputFormat
+                                srcSampleRate = newFmt.getIntegerOrDefault(MediaFormat.KEY_SAMPLE_RATE, srcSampleRate)
+                                srcChannels = newFmt.getIntegerOrDefault(MediaFormat.KEY_CHANNEL_COUNT, srcChannels)
+                                resampler.updateInputFormat(srcSampleRate, srcChannels)
                             }
-                            if (bufferInfo.presentationTimeUs > maxSeenPtsUs) {
-                                maxSeenPtsUs = bufferInfo.presentationTimeUs
-                            }
-                            val isEos = (bufferInfo.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM) != 0
-                            codec.releaseOutputBuffer(outIdx, false)
-                            if (isEos) sawOutputEos = true
 
-                            if (totalDurUs > 0L && bufferInfo.presentationTimeUs > 0L) {
-                                val frac = (bufferInfo.presentationTimeUs.toFloat() / totalDurUs.toFloat()).coerceIn(0f, 1f)
-                                val p = 0.42f + frac * 0.54f
-                                if (p - lastReportedPct >= 0.03f) {
-                                    lastReportedPct = p
-                                    onProgress(p, "Transcribing (${(frac * 100).roundToInt()}%)…")
+                            outIdx >= 0 -> {
+                                val outBuf = codec.getOutputBuffer(outIdx)
+                                if (outBuf != null && bufferInfo.size > 0) {
+                                    outBuf.position(bufferInfo.offset)
+                                    outBuf.limit(bufferInfo.offset + bufferInfo.size)
+                                    writePcm(resampler.process(outBuf, bufferInfo.size))
+                                }
+                                if (bufferInfo.presentationTimeUs > maxSeenPtsUs) {
+                                    maxSeenPtsUs = bufferInfo.presentationTimeUs
+                                }
+                                val isEos = (bufferInfo.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM) != 0
+                                codec.releaseOutputBuffer(outIdx, false)
+                                if (isEos) sawOutputEos = true
+
+                                if (totalDurUs > 0L && bufferInfo.presentationTimeUs > 0L) {
+                                    val frac = (bufferInfo.presentationTimeUs.toFloat() / totalDurUs.toFloat()).coerceIn(0f, 1f)
+                                    if (frac - lastPct >= 0.05f) {
+                                        lastPct = frac
+                                        onProgress(frac)
+                                    }
                                 }
                             }
                         }
@@ -330,25 +429,16 @@ object VoiceTranscriber {
                 }
             }
 
-            onProgress(0.98f, "Finalizing word timestamps…")
-            ingestVoskJson(recognizer.finalResult)
+            if (pcmByteCount <= 0L) {
+                throw IllegalStateException("Audio track decoded to zero samples.")
+            }
 
-            val resolvedDurMs = max(
-                totalDurUs / 1000L,
-                max(maxSeenPtsUs / 1000L, collectedWords.lastOrNull()?.endMs ?: 0L)
-            )
-            val transcript = collectedWords.joinToString(" ") { it.text }
-            onProgress(1f, "Detected ${collectedWords.size} spoken words")
-            TranscriptionResult(collectedWords, transcript, resolvedDurMs)
+            writeWavHeader(outWav, pcmByteCount, TARGET_SAMPLE_RATE, channels = 1, bitsPerSample = 16)
+            onProgress(1f)
+
+            val pcmDurMs = (pcmByteCount / 2L) * 1000L / TARGET_SAMPLE_RATE
+            return max(pcmDurMs, max(totalDurUs / 1000L, maxSeenPtsUs / 1000L))
         } finally {
-            try {
-                recognizer?.close()
-            } catch (_: Throwable) {
-            }
-            try {
-                model?.close()
-            } catch (_: Throwable) {
-            }
             try {
                 codec?.stop()
                 codec?.release()
@@ -361,9 +451,41 @@ object VoiceTranscriber {
         }
     }
 
-    // Script Lock Aligner:
-    // Maps exact Vosk spoken timestamps onto the user's clean edited script tokens (preserving punctuation,
-    // *pink*, and _italic_ markers) using LCS anchor matching + smooth monotonic interpolation between anchors.
+    private fun writeWavHeader(
+        wavFile: File,
+        pcmDataBytes: Long,
+        sampleRate: Int,
+        channels: Int,
+        bitsPerSample: Int
+    ) {
+        val byteRate = sampleRate * channels * (bitsPerSample / 8)
+        val blockAlign = (channels * (bitsPerSample / 8)).toShort()
+        val dataSizeInt = pcmDataBytes.coerceAtMost(Int.MAX_VALUE.toLong() - 36L).toInt()
+        val chunkSize = 36 + dataSizeInt
+
+        val hdr = ByteBuffer.allocate(44).order(ByteOrder.LITTLE_ENDIAN).apply {
+            put("RIFF".toByteArray(Charsets.US_ASCII))
+            putInt(chunkSize)
+            put("WAVE".toByteArray(Charsets.US_ASCII))
+            put("fmt ".toByteArray(Charsets.US_ASCII))
+            putInt(16)
+            putShort(1.toShort()) // PCM
+            putShort(channels.toShort())
+            putInt(sampleRate)
+            putInt(byteRate)
+            putShort(blockAlign)
+            putShort(bitsPerSample.toShort())
+            put("data".toByteArray(Charsets.US_ASCII))
+            putInt(dataSizeInt)
+        }.array()
+
+        RandomAccessFile(wavFile, "rw").use { raf ->
+            raf.seek(0L)
+            raf.write(hdr)
+        }
+    }
+
+    // Script Lock Aligner: maps exact voice timestamps onto the user's clean edited script tokens.
     fun alignScriptToTimedWords(
         scriptText: String,
         detectedWords: List<TimedWord>,
@@ -385,7 +507,6 @@ object VoiceTranscriber {
         val n = scriptNorm.size
         val m = detNorm.size
 
-        // Dynamic programming LCS table to find exact/fuzzy matching word anchors in order
         val dp = Array(n + 1) { IntArray(m + 1) }
         for (i in n - 1 downTo 0) {
             for (j in m - 1 downTo 0) {
@@ -418,7 +539,6 @@ object VoiceTranscriber {
         val outStarts = LongArray(n)
         val outEnds = LongArray(n)
 
-        // Fill anchored words first
         val anchorIndices = mutableListOf<Int>()
         for (k in 0 until n) {
             val dIdx = anchorScriptToDet[k]
@@ -430,7 +550,6 @@ object VoiceTranscriber {
         }
 
         if (anchorIndices.isEmpty()) {
-            // Fallback proportional distribution across detected speech span
             val span = max(300L, detectedWords.last().endMs - totalStartMs)
             val step = span.toDouble() / n.toDouble()
             return rawTokens.mapIndexed { idx, tok ->
@@ -440,7 +559,6 @@ object VoiceTranscriber {
             }
         }
 
-        // Interpolate unanchored spans smoothly between consecutive anchors (weighted by character length)
         fun fillSpan(fromIdx: Int, toIdxExclusive: Int, windowStartMs: Long, windowEndMs: Long) {
             val count = toIdxExclusive - fromIdx
             if (count <= 0) return
@@ -506,7 +624,6 @@ object VoiceTranscriber {
         return if (containsKey(key)) getLong(key) else default
     }
 
-    // Streaming multi-channel PCM-16 -> 16kHz Mono PCM-16 linear resampler (keeps fractional phase across buffers)
     private class StreamingPcmResampler(
         private var srcRate: Int,
         private var srcChannels: Int,

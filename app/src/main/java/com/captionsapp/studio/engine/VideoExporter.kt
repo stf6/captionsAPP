@@ -45,6 +45,7 @@ import com.captionsapp.studio.model.buildTimeline
 import com.captionsapp.studio.model.computeCoverBaseScales
 import com.captionsapp.studio.model.findEntryAt
 import com.captionsapp.studio.model.findVoiceSegmentAt
+import com.captionsapp.studio.model.resolveExportDimensions
 import com.google.common.collect.ImmutableList
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.suspendCancellableCoroutine
@@ -228,7 +229,11 @@ object VideoExporter {
             null
         }
 
-        val (outW, outH) = state.aspectRatio.dimensionsForShortSide(state.exportConfig.shortSidePx)
+        val (outW, outH) = resolveExportDimensions(
+            option = state.aspectRatio,
+            shortSide = state.exportConfig.shortSidePx,
+            firstClip = state.clips.firstOrNull()
+        )
         val fontOption = state.availableFonts.firstOrNull { it.id == state.style.fontId }
             ?: state.availableFonts.firstOrNull()
 

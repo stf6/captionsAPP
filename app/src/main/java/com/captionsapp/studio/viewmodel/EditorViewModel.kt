@@ -43,7 +43,9 @@ import com.captionsapp.studio.model.buildTimeline
 import com.captionsapp.studio.model.computeCoverBaseScales
 import com.captionsapp.studio.model.effectiveTrim
 import com.captionsapp.studio.model.hasMatchingNormalizedSlice
+import com.captionsapp.studio.model.isEligibleForAutoSlice
 import com.captionsapp.studio.model.parseCaptions
+import com.captionsapp.studio.model.resolveAspectRatioFloat
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -212,7 +214,7 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
         }
     }
 
-    // ---------- Phase 3B: Offline English Voice-to-Caption AI (Separate Audio OR Video Audio) ----------
+    // ---------- Offline Whisper base.en Voice-to-Caption AI (Separate Audio OR Video Audio) ----------
     private fun probeAudioTrackDurationMs(uri: Uri): Long? {
         val extractor = MediaExtractor()
         return try {
@@ -358,7 +360,7 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
                     voice = it.voice.copy(
                         isDownloadingModel = true,
                         progress = 0.02f,
-                        statusText = "Starting offline English AI download…"
+                        statusText = "Starting Whisper base.en download…"
                     )
                 )
             }
@@ -374,9 +376,9 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
                             modelReady = true,
                             isDownloadingModel = false,
                             progress = 1f,
-                            statusText = "Offline English AI ready"
+                            statusText = "Whisper base.en ready"
                         ),
-                        statusMessage = "Offline English AI model installed!"
+                        statusMessage = "Offline Whisper base.en installed!"
                     )
                 }
             } catch (_: CancellationException) {
@@ -397,7 +399,7 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
                             progress = 0f,
                             statusText = "Download error: ${err.localizedMessage ?: "check internet"}"
                         ),
-                        statusMessage = "Could not download English AI model: ${err.localizedMessage ?: "error"}"
+                        statusMessage = "Could not download Whisper model: ${err.localizedMessage ?: "error"}"
                     )
                 }
             }
@@ -422,7 +424,7 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
                     voice = it.voice.copy(
                         isTranscribing = true,
                         progress = 0.02f,
-                        statusText = "Preparing offline transcription…"
+                        statusText = "Preparing Whisper transcription…"
                     )
                 )
             }
@@ -481,12 +483,12 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
                             timedWords = finalTimedWords,
                             timingMode = CaptionTimingMode.VOICE_SYNCED,
                             statusText = if (keepScript) {
-                                "Aligned ${finalTimedWords.size} script words to voice!"
+                                "Aligned ${finalTimedWords.size} script words to Whisper!"
                             } else {
-                                "Synced ${finalTimedWords.size} spoken words!"
+                                "Whisper synced ${finalTimedWords.size} words!"
                             }
                         ),
-                        statusMessage = "Transcribed ${finalTimedWords.size} words → Voice-Synced mode active"
+                        statusMessage = "Whisper transcribed ${finalTimedWords.size} words → Voice-Synced active"
                     )
                 }
                 _seekRequestMs.value = 0L
@@ -550,7 +552,7 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
         voiceJob = null
     }
 
-    // ---------- Phase 3A: 1-Tap Saved Style Presets ----------
+    // ---------- 1-Tap Saved Style Presets ----------
     fun applyStylePreset(preset: StylePreset) {
         _uiState.update { st ->
             val resolvedFontId = if (st.availableFonts.any { it.id == preset.style.fontId }) {
@@ -849,7 +851,9 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
                 break
             }
 
-            val keyedClips = cur.clips.map { it to sliceKeyFor(it, cur) }
+            // Skip long full-length normal videos (> 8s) so normal editing stays instant without background re-encode
+            val eligibleClips = cur.clips.filter { isEligibleForAutoSlice(it, cur) }
+            val keyedClips = eligibleClips.map { it to sliceKeyFor(it, cur) }
             val uniqueKeys = keyedClips.distinctBy { it.second }
             val nextPair = uniqueKeys.firstOrNull { (clip, key) ->
                 !hasMatchingNormalizedSlice(clip, key.startMs, key.durationMs, key.keepAudio) &&
@@ -1178,13 +1182,15 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
 
             if (w <= 0 || h <= 0) return null
 
-            val defaultDur = min(_uiState.value.globalTrimMs, containerDurMs)
+            val st = _uiState.value
+            val defaultDur = if (st.globalTrimEnabled) min(st.globalTrimMs, containerDurMs) else containerDurMs
             val info = analyzeClipStreamFast(uri, containerDurMs, defaultDur)
 
             val usableDur = info.usableDurationMs
-            val finalDefaultDur = min(_uiState.value.globalTrimMs, usableDur)
+            val finalDefaultDur = if (st.globalTrimEnabled) min(st.globalTrimMs, usableDur) else usableDur
+            val resolvedStartMs = if (st.globalTrimEnabled) info.safeStartMs else 0L
 
-            val sampleUs = max(info.safeStartMs * 1000L, min(300_000L, usableDur * 250L))
+            val sampleUs = max(resolvedStartMs * 1000L, min(300_000L, usableDur * 250L))
             val rawThumb = retriever.getFrameAtTime(sampleUs, MediaMetadataRetriever.OPTION_CLOSEST_SYNC)
                 ?: retriever.getFrameAtTime(0L)
             val thumb = rawThumb?.let { scaleDownThumb(it, 144) }
@@ -1201,7 +1207,7 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
                 durationMs = usableDur,
                 width = w,
                 height = h,
-                trimStartMs = info.safeStartMs,
+                trimStartMs = resolvedStartMs,
                 trimDurationMs = finalDefaultDur,
                 customDurationMs = null,
                 zoom = 1f,
@@ -1211,7 +1217,7 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
                 codecLabel = info.codecLabel,
                 diagnosticNote = info.diagnosticNote,
                 autoSkipNote = null,
-                introChecked = info.safeStartMs > 60L,
+                introChecked = !st.globalTrimEnabled || resolvedStartMs > 60L,
                 normalizedSliceUri = null
             )
         } finally {
@@ -1242,9 +1248,18 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
         }
     }
 
-    // ---------- Clip Ordering, Per-Clip Length, Trimming, Framing & Smart Duplication ----------
+    // ---------- Clip Ordering, Normal Full-Video Mode, Per-Clip Length, Trimming, Framing & Duplication ----------
     fun setGlobalTrimEnabled(enabled: Boolean) {
-        _uiState.update { it.copy(globalTrimEnabled = enabled) }
+        _uiState.update { st ->
+            st.copy(
+                globalTrimEnabled = enabled,
+                statusMessage = if (enabled) {
+                    "Auto-Trim Mode: ${"%.1f".format(st.globalTrimMs / 1000f)}s per clip"
+                } else {
+                    "Normal Mode: full-length videos enabled"
+                }
+            )
+        }
         scheduleBackgroundOptimizer(debounceMs = 550L)
     }
 
@@ -1261,15 +1276,26 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
     fun resetAllClipsToGlobalTrim() {
         _uiState.update { st ->
             val updated = st.clips.map { clip ->
-                val dur = min(st.globalTrimMs, clip.durationMs).coerceAtLeast(200L)
+                val dur = if (st.globalTrimEnabled) {
+                    min(st.globalTrimMs, clip.durationMs).coerceAtLeast(200L)
+                } else {
+                    clip.durationMs
+                }
                 val maxStart = max(0L, clip.durationMs - dur)
                 clip.copy(
                     trimDurationMs = dur,
                     customDurationMs = null,
-                    trimStartMs = clip.trimStartMs.coerceIn(0L, maxStart)
+                    trimStartMs = if (st.globalTrimEnabled) clip.trimStartMs.coerceIn(0L, maxStart) else 0L
                 )
             }
-            st.copy(clips = updated, statusMessage = "Reset all clips to ${"%.1f".format(st.globalTrimMs / 1000f)}s")
+            st.copy(
+                clips = updated,
+                statusMessage = if (st.globalTrimEnabled) {
+                    "Reset all clips to ${"%.1f".format(st.globalTrimMs / 1000f)}s"
+                } else {
+                    "Reset all clips to full original length"
+                }
+            )
         }
         scheduleBackgroundOptimizer(debounceMs = 500L)
     }
@@ -1323,12 +1349,16 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
             val updated = st.clips.map { clip ->
                 if (clip.id != clipId) clip
                 else {
-                    val fallbackDur = min(st.globalTrimMs, clip.durationMs).coerceAtLeast(200L)
+                    val fallbackDur = if (st.globalTrimEnabled) {
+                        min(st.globalTrimMs, clip.durationMs).coerceAtLeast(200L)
+                    } else {
+                        clip.durationMs
+                    }
                     val maxStart = max(0L, clip.durationMs - fallbackDur)
                     clip.copy(
                         customDurationMs = null,
                         trimDurationMs = fallbackDur,
-                        trimStartMs = clip.trimStartMs.coerceIn(0L, maxStart)
+                        trimStartMs = if (st.globalTrimEnabled) clip.trimStartMs.coerceIn(0L, maxStart) else 0L
                     )
                 }
             }
@@ -1352,7 +1382,7 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
 
     fun fitClipInFrame(clipId: String) {
         _uiState.update { st ->
-            val targetRatio = st.aspectRatio.floatRatio
+            val targetRatio = resolveAspectRatioFloat(st.aspectRatio, st.clips.firstOrNull())
             st.copy(
                 clips = st.clips.map { c ->
                     if (c.id != clipId) c

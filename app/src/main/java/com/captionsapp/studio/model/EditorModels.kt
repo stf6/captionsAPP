@@ -8,8 +8,10 @@ import kotlin.math.roundToInt
 
 const val COLOR_WHITE_ARGB: Int = 0xFFFFFFFF.toInt()
 const val COLOR_PINK_ARGB: Int = 0xFFF47AD4.toInt()
+const val MAX_AUTO_SLICE_DURATION_MS: Long = 8_000L
 
 enum class AspectRatioOption(val label: String, val wRatio: Int, val hRatio: Int) {
+    ORIGINAL("Original (1st Clip)", 9, 16),
     R9_16("9:16 Reels", 9, 16),
     R4_5("4:5 Portrait", 4, 5),
     R3_4("3:4 Editorial", 3, 4),
@@ -30,13 +32,62 @@ enum class AspectRatioOption(val label: String, val wRatio: Int, val hRatio: Int
             rawH = shortSide.toDouble()
             rawW = shortSide.toDouble() * wRatio / hRatio
         }
-        return makeEven(rawW.roundToInt()) to makeEven(rawH.roundToInt())
+        return makeEvenDimension(rawW.roundToInt()) to makeEvenDimension(rawH.roundToInt())
     }
+}
 
-    private fun makeEven(n: Int): Int {
-        val clamped = max(16, n)
-        return if (clamped % 2 == 0) clamped else clamped - 1
+private fun makeEvenDimension(n: Int): Int {
+    val clamped = max(16, n)
+    return if (clamped % 2 == 0) clamped else clamped - 1
+}
+
+fun resolveAspectRatioFloat(option: AspectRatioOption, firstClip: VideoClip?): Float {
+    if (option == AspectRatioOption.ORIGINAL && firstClip != null && firstClip.width > 0 && firstClip.height > 0) {
+        return (firstClip.width.toFloat() / firstClip.height.toFloat()).coerceIn(0.25f, 4.0f)
     }
+    return option.floatRatio
+}
+
+fun resolveExportDimensions(option: AspectRatioOption, shortSide: Int, firstClip: VideoClip?): Pair<Int, Int> {
+    if (option == AspectRatioOption.ORIGINAL && firstClip != null && firstClip.width > 0 && firstClip.height > 0) {
+        val w = firstClip.width.toDouble()
+        val h = firstClip.height.toDouble()
+        val rawW: Double
+        val rawH: Double
+        if (w <= h) {
+            rawW = shortSide.toDouble()
+            rawH = shortSide.toDouble() * (h / w)
+        } else {
+            rawH = shortSide.toDouble()
+            rawW = shortSide.toDouble() * (w / h)
+        }
+        return makeEvenDimension(rawW.roundToInt()) to makeEvenDimension(rawH.roundToInt())
+    }
+    return option.dimensionsForShortSide(shortSide)
+}
+
+fun aspectRatioDisplayLabel(option: AspectRatioOption, firstClip: VideoClip?): String {
+    if (option != AspectRatioOption.ORIGINAL) return option.label
+    if (firstClip == null || firstClip.width <= 0 || firstClip.height <= 0) return option.label
+    val g = gcdInt(firstClip.width, firstClip.height).coerceAtLeast(1)
+    val rw = firstClip.width / g
+    val rh = firstClip.height / g
+    return if (rw <= 32 && rh <= 32) {
+        "Original ($rw:$rh)"
+    } else {
+        "Original (${firstClip.width}×${firstClip.height})"
+    }
+}
+
+private fun gcdInt(a: Int, b: Int): Int {
+    var x = a
+    var y = b
+    while (y != 0) {
+        val t = x % y
+        x = y
+        y = t
+    }
+    return x
 }
 
 enum class SplitMode(val label: String, val wordsPerClip: Int) {
@@ -475,6 +526,11 @@ fun hasMatchingNormalizedSlice(clip: VideoClip, state: EditorUiState): Boolean {
     )
 }
 
+fun isEligibleForAutoSlice(clip: VideoClip, state: EditorUiState): Boolean {
+    val trim = effectiveTrim(clip, state.globalTrimEnabled, state.globalTrimMs)
+    return trim.trimDurationMs <= MAX_AUTO_SLICE_DURATION_MS
+}
+
 fun computeCoverBaseScales(clipWidth: Int, clipHeight: Int, targetAspectRatio: Float): Pair<Float, Float> {
     if (clipWidth <= 0 || clipHeight <= 0 || targetAspectRatio <= 0f) return 1f to 1f
     val clipRatio = clipWidth.toFloat() / clipHeight.toFloat()
@@ -766,10 +822,11 @@ data class EffectiveTrim(
     val isCustomLength: Boolean
 )
 
+// When Auto-Trim All is OFF (Normal Mode), clips without a custom length override load & play at full duration!
 fun effectiveTrim(clip: VideoClip, globalTrimEnabled: Boolean, globalTrimMs: Long): EffectiveTrim {
     val safeClipDur = max(200L, clip.durationMs)
     val isCustom = clip.customDurationMs != null
-    val rawDur = clip.customDurationMs ?: if (globalTrimEnabled) globalTrimMs else clip.trimDurationMs
+    val rawDur = clip.customDurationMs ?: if (globalTrimEnabled) globalTrimMs else safeClipDur
     val clampedDur = min(max(200L, rawDur), safeClipDur)
     val maxStart = max(0L, safeClipDur - clampedDur)
     val clampedStart = min(max(0L, clip.trimStartMs), maxStart)
