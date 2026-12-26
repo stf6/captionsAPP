@@ -26,7 +26,11 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.AutoFixHigh
+import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Bookmarks
+import androidx.compose.material.icons.filled.BrandingWatermark
+import androidx.compose.material.icons.filled.ContentCopy
+import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.CenterFocusStrong
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.EditNote
@@ -96,6 +100,9 @@ import com.captionsapp.studio.model.TextDesignStyle
 import com.captionsapp.studio.model.TextGradientTheme
 import com.captionsapp.studio.model.TextTemplatePreset
 import com.captionsapp.studio.model.TransitionType
+import com.captionsapp.studio.model.WatermarkAnimation
+import com.captionsapp.studio.model.WatermarkBlendMode
+import com.captionsapp.studio.model.WatermarkItem
 import com.captionsapp.studio.ui.theme.BgDark
 import com.captionsapp.studio.ui.theme.BorderDark
 import com.captionsapp.studio.ui.theme.PanelAlt
@@ -140,6 +147,7 @@ enum class InspectorSectionFilter {
     ALL,
     TEXT_SCRIPT,
     TEMPLATES_FX,
+    WATERMARKS,
     FONT_STYLE,
     DEPTH_BODY_VFX,
     HYPNO_FOCUS,
@@ -168,6 +176,7 @@ fun InspectorPanel(
     var showSavePresetDialog by remember { mutableStateOf(false) }
     var selectedTemplateCategory by remember { mutableStateOf("All") }
     var expandedSectionId by remember { mutableStateOf<String?>(null) }
+    var selectedWatermarkId by remember { mutableStateOf<String?>(null) }
     val useCollapsibleButtons = sectionFilter == InspectorSectionFilter.ALL
 
     LaunchedEffect(externalOpenSectionRequest) {
@@ -502,6 +511,282 @@ fun InspectorPanel(
                 }
 
                 }
+
+                if (sectionFilter == InspectorSectionFilter.ALL || sectionFilter == InspectorSectionFilter.WATERMARKS) {
+                // 2.25. Persistent Multi-Box Watermarks (WordArt, Animation, Blend Mode, Auto-Synced Caption Font)
+                val enabledWmCount = state.watermarks.count { it.enabled && it.text.isNotBlank() }
+                CollapsibleSectionCard(
+                    title = "Watermarks",
+                    icon = Icons.Default.BrandingWatermark,
+                    badgeText = if (enabledWmCount > 0) "$enabledWmCount active" else null,
+                    collapsible = useCollapsibleButtons,
+                    expanded = !useCollapsibleButtons || expandedSectionId == "watermarks",
+                    onToggle = { expandedSectionId = if (expandedSectionId == "watermarks") null else "watermarks" }
+                ) {
+                    val activeFontLabel = state.availableFonts.firstOrNull { it.id == state.style.fontId }?.label ?: "Caption Font"
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = "Full-video text boxes • Font: $activeFontLabel",
+                            color = TextMuted,
+                            fontSize = 10.sp,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f)
+                        )
+                        Spacer(Modifier.width(6.dp))
+                        CompactSecondaryButton("+ Add Box") {
+                            selectedWatermarkId = viewModel.addWatermark()
+                        }
+                    }
+
+                    if (state.watermarks.isEmpty()) {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(8.dp))
+                                .background(BgDark)
+                                .border(1.dp, BorderDark, RoundedCornerShape(8.dp))
+                                .clickable { selectedWatermarkId = viewModel.addWatermark() }
+                                .padding(horizontal = 10.dp, vertical = 12.dp),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text(
+                                text = "Tap '+ Add Box' to add persistent watermarks for the full video",
+                                color = TextMuted,
+                                fontSize = 11.sp
+                            )
+                        }
+                    } else {
+                        val selectedWm = state.watermarks.firstOrNull { it.id == selectedWatermarkId }
+                            ?: state.watermarks.first()
+
+                        // Selectable list of watermark boxes
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            state.watermarks.forEachIndexed { idx, wm ->
+                                val isSel = wm.id == selectedWm.id
+                                val shortLabel = wm.text.trim().ifEmpty { "Box ${idx + 1}" }.take(14)
+                                Row(
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(7.dp))
+                                        .background(if (isSel) PinkAccent.copy(alpha = 0.22f) else BgDark)
+                                        .border(
+                                            1.dp,
+                                            if (isSel) PinkAccent else BorderDark,
+                                            RoundedCornerShape(7.dp)
+                                        )
+                                        .clickable { selectedWatermarkId = wm.id }
+                                        .padding(horizontal = 8.dp, vertical = 4.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(5.dp)
+                                ) {
+                                    Text(
+                                        text = "#${idx + 1} $shortLabel",
+                                        color = if (wm.enabled) (if (isSel) PinkAccent else TextPrimary) else TextMuted,
+                                        fontSize = 11.sp,
+                                        fontWeight = if (isSel) FontWeight.Bold else FontWeight.Medium
+                                    )
+                                }
+                            }
+                        }
+
+                        // Selected Watermark Editor
+                        OutlinedTextField(
+                            value = selectedWm.text,
+                            onValueChange = { txt ->
+                                viewModel.updateWatermark(selectedWm.id) { it.copy(text = txt) }
+                            },
+                            label = { Text("Watermark Text", fontSize = 11.sp) },
+                            singleLine = true,
+                            colors = OutlinedTextFieldDefaults.colors(
+                                focusedBorderColor = PinkAccent,
+                                unfocusedBorderColor = BorderDark,
+                                focusedTextColor = TextPrimary,
+                                unfocusedTextColor = TextPrimary,
+                                focusedContainerColor = BgDark,
+                                unfocusedContainerColor = BgDark,
+                                focusedLabelColor = PinkAccent,
+                                unfocusedLabelColor = TextMuted
+                            ),
+                            modifier = Modifier.fillMaxWidth()
+                        )
+
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                modifier = Modifier.clickable {
+                                    viewModel.updateWatermark(selectedWm.id) { it.copy(enabled = !it.enabled) }
+                                }
+                            ) {
+                                Checkbox(
+                                    checked = selectedWm.enabled,
+                                    onCheckedChange = { chk ->
+                                        viewModel.updateWatermark(selectedWm.id) { it.copy(enabled = chk) }
+                                    },
+                                    colors = CheckboxDefaults.colors(checkedColor = PinkAccent),
+                                    modifier = Modifier.size(20.dp)
+                                )
+                                Text(" Visible", color = TextPrimary, fontSize = 11.sp, fontWeight = FontWeight.Medium)
+                            }
+                            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                CompactGhostButton("Duplicate") {
+                                    selectedWatermarkId = viewModel.duplicateWatermark(selectedWm.id) ?: selectedWm.id
+                                }
+                                CompactGhostButton("Delete") {
+                                    viewModel.deleteWatermark(selectedWm.id)
+                                    selectedWatermarkId = null
+                                }
+                            }
+                        }
+
+                        Text("Blend Mode", color = TextMuted, fontSize = 11.sp)
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .horizontalScroll(rememberScrollState()),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            WatermarkBlendMode.entries.forEach { bm ->
+                                SelectablePill(
+                                    label = bm.label,
+                                    selected = selectedWm.blendMode == bm,
+                                    onClick = {
+                                        viewModel.updateWatermark(selectedWm.id) { it.copy(blendMode = bm) }
+                                    }
+                                )
+                            }
+                        }
+
+                        Text("Animation", color = TextMuted, fontSize = 11.sp)
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .horizontalScroll(rememberScrollState()),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            WatermarkAnimation.entries.forEach { anim ->
+                                SelectablePill(
+                                    label = anim.label,
+                                    selected = selectedWm.animation == anim,
+                                    onClick = {
+                                        viewModel.updateWatermark(selectedWm.id) { it.copy(animation = anim) }
+                                    }
+                                )
+                            }
+                        }
+
+                        Text("WordArt Style", color = TextMuted, fontSize = 11.sp)
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .horizontalScroll(rememberScrollState()),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            TextDesignStyle.entries.forEach { ds ->
+                                SelectablePill(
+                                    label = ds.label,
+                                    selected = selectedWm.designStyle == ds,
+                                    onClick = {
+                                        viewModel.updateWatermark(selectedWm.id) { it.copy(designStyle = ds) }
+                                    }
+                                )
+                            }
+                        }
+
+                        Text("Tint Color", color = TextMuted, fontSize = 11.sp)
+                        val wmPalette = listOf(
+                            0xFFFFFFFF.toInt(),
+                            state.accentColorArgb,
+                            0xFFF47AD4.toInt(),
+                            0xFF47E8FF.toInt(),
+                            0xFFFFD166.toInt(),
+                            0xFFA77BFF.toInt(),
+                            0xFF5CE8B5.toInt(),
+                            0xFFFF6B8B.toInt(),
+                            0xFF14141A.toInt()
+                        ).distinct()
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(7.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            wmPalette.forEach { argb ->
+                                val isCol = selectedWm.colorArgb == argb
+                                Box(
+                                    modifier = Modifier
+                                        .size(if (isCol) 24.dp else 20.dp)
+                                        .clip(CircleShape)
+                                        .background(Color(argb))
+                                        .border(
+                                            width = if (isCol) 2.dp else 1.dp,
+                                            color = if (isCol) PinkAccent else Color.White.copy(alpha = 0.25f),
+                                            shape = CircleShape
+                                        )
+                                        .clickable {
+                                            viewModel.updateWatermark(selectedWm.id) { it.copy(colorArgb = argb) }
+                                        }
+                                )
+                            }
+                        }
+
+                        LabeledSlider(
+                            label = "Size",
+                            valueText = "${selectedWm.fontSizePx.roundToInt()}px",
+                            value = selectedWm.fontSizePx,
+                            range = 24f..180f,
+                            onValueChange = { v ->
+                                viewModel.updateWatermark(selectedWm.id) { it.copy(fontSizePx = v) }
+                            }
+                        )
+                        LabeledSlider(
+                            label = "Opacity",
+                            valueText = "${selectedWm.opacity.roundToInt()}%",
+                            value = selectedWm.opacity,
+                            range = 10f..100f,
+                            onValueChange = { v ->
+                                viewModel.updateWatermark(selectedWm.id) { it.copy(opacity = v) }
+                            }
+                        )
+                        LabeledSlider(
+                            label = "Horizontal Position (X)",
+                            valueText = "${selectedWm.posXPercent.roundToInt()}%",
+                            value = selectedWm.posXPercent,
+                            range = 5f..95f,
+                            onValueChange = { v ->
+                                viewModel.updateWatermark(selectedWm.id) { it.copy(posXPercent = v) }
+                            }
+                        )
+                        LabeledSlider(
+                            label = "Vertical Position (Y)",
+                            valueText = "${selectedWm.posYPercent.roundToInt()}%",
+                            value = selectedWm.posYPercent,
+                            range = 5f..95f,
+                            onValueChange = { v ->
+                                viewModel.updateWatermark(selectedWm.id) { it.copy(posYPercent = v) }
+                            }
+                        )
+                        LabeledSlider(
+                            label = "Rotation",
+                            valueText = "${selectedWm.rotationDeg.roundToInt()}°",
+                            value = selectedWm.rotationDeg,
+                            range = -45f..45f,
+                            onValueChange = { v ->
+                                viewModel.updateWatermark(selectedWm.id) { it.copy(rotationDeg = v) }
+                            }
+                        )
+                    }
+                }
+                }
+
                 if (sectionFilter == InspectorSectionFilter.ALL || sectionFilter == InspectorSectionFilter.DEPTH_BODY_VFX) {
                 // 2.5. Offline Person Depth Mask & Behind-Subject Body VFX
                 CollapsibleSectionCard(

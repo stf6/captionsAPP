@@ -12,8 +12,8 @@ android {
         applicationId = "com.captionsapp.studio"
         minSdk = 26
         targetSdk = 35
-        versionCode = 17
-        versionName = "0.8.6-rainbow-hypno-textfx"
+        versionCode = 18
+        versionName = "0.8.7-watermarks-studio"
 
         ndk {
             abiFilters += listOf("arm64-v8a")

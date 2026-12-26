@@ -439,6 +439,7 @@ fun EditorScreen(viewModel: EditorViewModel = viewModel()) {
                                             TextDrawerSubTab.TEMPLATE -> InspectorSectionFilter.TEMPLATES_FX
                                             TextDrawerSubTab.STYLE -> InspectorSectionFilter.FONT_STYLE
                                         }
+                                        currentTool == FilmoraTool.WATERMARK -> InspectorSectionFilter.WATERMARKS
                                         currentTool == FilmoraTool.DEPTH_FX -> InspectorSectionFilter.DEPTH_BODY_VFX
                                         currentTool == FilmoraTool.HYPNO -> InspectorSectionFilter.HYPNO_FOCUS
                                         currentTool == FilmoraTool.VOICE_AI -> InspectorSectionFilter.VOICE_AI

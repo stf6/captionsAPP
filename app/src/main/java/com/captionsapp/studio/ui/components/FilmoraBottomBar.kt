@@ -27,6 +27,7 @@ import androidx.compose.material.icons.filled.AspectRatio
 import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.AutoFixHigh
 import androidx.compose.material.icons.filled.Bookmarks
+import androidx.compose.material.icons.filled.BrandingWatermark
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.ContentCut
@@ -70,6 +71,7 @@ enum class FilmoraTool(val label: String, val drawerTitle: String, val icon: Ima
     CLIPS("Clips", "Clips & Trim", Icons.Default.ContentCut),
     TEXT("Text", "Text Studio", Icons.Default.Title),
     TEMPLATES("Templates", "Text Templates & FX", Icons.Default.AutoAwesome),
+    WATERMARK("Watermark", "Watermarks", Icons.Default.BrandingWatermark),
     DEPTH_FX("Depth FX", "Depth Mask & Body VFX", Icons.Default.Person),
     HYPNO("Hypno", "Hypno & Center Focus", Icons.Default.Flare),
     VOICE_AI("Voice AI", "Whisper Voice-to-Caption", Icons.Default.Mic),
@@ -121,6 +123,7 @@ fun FilmoraBottomToolbar(
                     FilmoraTool.VOICE_AI -> voiceActive
                     FilmoraTool.AUDIO -> audioActive
                     FilmoraTool.TRANSITIONS -> transActive
+                    FilmoraTool.WATERMARK -> state.watermarks.any { it.enabled && it.text.isNotBlank() }
                     FilmoraTool.CLIPS -> state.clips.isNotEmpty()
                     else -> false
                 }

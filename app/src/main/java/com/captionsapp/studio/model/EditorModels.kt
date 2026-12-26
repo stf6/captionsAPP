@@ -547,6 +547,43 @@ enum class BodyVfxType(val label: String, val shaderId: Int) {
     HYPNO_RAINBOW_SPIRAL("Rainbow Hypno Spiral", 10)
 }
 
+
+enum class WatermarkBlendMode(val label: String, val glModeId: Int) {
+    NORMAL("Normal", 0),
+    SCREEN("Screen", 1),
+    OVERLAY("Overlay", 2),
+    ADD("Add / Glow", 3),
+    SOFT_LIGHT("Soft Light", 4),
+    LIGHTEN("Lighten", 5),
+    MULTIPLY("Multiply", 6),
+    DIFFERENCE("Difference", 7)
+}
+
+enum class WatermarkAnimation(val label: String) {
+    NONE("Static"),
+    FLOAT("Gentle Float"),
+    BREATHE("Breathe Pulse"),
+    DRIFT_X("Slow Drift"),
+    BOUNCE_DVD("Edge Bounce"),
+    SHIMMER("Shimmer Glow"),
+    ROTATE_SWAY("Soft Sway")
+}
+
+data class WatermarkItem(
+    val id: String = java.util.UUID.randomUUID().toString(),
+    val text: String = "@captionsapp",
+    val posXPercent: Float = 50f,
+    val posYPercent: Float = 14f,
+    val fontSizePx: Float = 58f,
+    val opacity: Float = 58f,
+    val rotationDeg: Float = 0f,
+    val colorArgb: Int = COLOR_WHITE_ARGB,
+    val designStyle: TextDesignStyle = TextDesignStyle.CLEAN,
+    val animation: WatermarkAnimation = WatermarkAnimation.NONE,
+    val blendMode: WatermarkBlendMode = WatermarkBlendMode.SCREEN,
+    val enabled: Boolean = true
+)
+
 data class DepthMaskConfig(
     val enabled: Boolean = false,
     val textBehindPerson: Boolean = false,
@@ -653,11 +690,13 @@ data class StylePreset(
     val focus: FocusPointConfig = FocusPointConfig(),
     val hypno: HypnoOverlayConfig = HypnoOverlayConfig(),
     val depth: DepthMaskConfig = DepthMaskConfig(),
+    val watermarks: List<WatermarkItem> = emptyList(),
     val transitionType: TransitionType = TransitionType.NONE,
     val transitionDurationMs: Long = 180L,
     val ambientPreset: AmbientPreset = AmbientPreset.NONE,
     val ambientVolume: Float = 45f,
-    val ambientFadeEdges: Boolean = true
+    val ambientFadeEdges: Boolean = true,
+    val watermarks: List<WatermarkItem> = emptyList()
 )
 
 val BUILTIN_STYLE_PRESETS: List<StylePreset> = listOf(

@@ -96,6 +96,7 @@ import com.captionsapp.studio.model.EditorUiState
 import com.captionsapp.studio.model.HypnoOverlayType
 import com.captionsapp.studio.model.TextAnimationType
 import com.captionsapp.studio.model.TextDesignStyle
+import com.captionsapp.studio.model.WatermarkAnimation
 import com.captionsapp.studio.model.TimelineEntry
 import com.captionsapp.studio.model.TimelinePlan
 import com.captionsapp.studio.model.VideoClip
@@ -366,7 +367,17 @@ fun PreviewPanel(
             state.style.designStyle == TextDesignStyle.LOVE_HEARTS ||
             state.style.designStyle == TextDesignStyle.RAINBOW_NEON ||
             state.style.designStyle == TextDesignStyle.GLITCH_CYBER ||
-            state.style.designStyle == TextDesignStyle.FIRE_EMBERS
+            state.style.designStyle == TextDesignStyle.FIRE_EMBERS ||
+            state.watermarks.any { wm ->
+                wm.enabled && wm.text.isNotBlank() && (
+                    wm.animation != WatermarkAnimation.NONE ||
+                        wm.designStyle == TextDesignStyle.RAINBOW_NEON ||
+                        wm.designStyle == TextDesignStyle.GLITCH_CYBER ||
+                        wm.designStyle == TextDesignStyle.FIRE_EMBERS ||
+                        wm.designStyle == TextDesignStyle.TV_RETRO ||
+                        wm.designStyle == TextDesignStyle.LUMINESCENT
+                    )
+            }
         )
 
     LaunchedEffect(needsContinuousIdleClock) {
@@ -1229,6 +1240,20 @@ fun PreviewPanel(
                             )
                         }
                         captionBoundsHolder.bounds = drawnBounds
+
+                        if (state.watermarks.isNotEmpty()) {
+                            OverlayCanvasRenderer.drawWatermarks(
+                                canvas = nativeCanvas,
+                                width = canvasW,
+                                height = canvasH,
+                                context = context,
+                                watermarks = state.watermarks,
+                                captionStyle = state.style,
+                                fontOption = fontOption,
+                                globalTimeMs = effectiveGlobalMs,
+                                applyCanvasBlendMode = true
+                            )
+                        }
 
                         if (activeClip != null && size.width > 1f && size.height > 1f) {
                             val (baseX, baseY) = computeCoverBaseScales(

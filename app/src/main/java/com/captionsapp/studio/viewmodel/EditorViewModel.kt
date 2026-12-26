@@ -42,6 +42,9 @@ import com.captionsapp.studio.model.TextGradientTheme
 import com.captionsapp.studio.model.TextTemplatePreset
 import com.captionsapp.studio.model.TimedWord
 import com.captionsapp.studio.model.TransitionType
+import com.captionsapp.studio.model.WatermarkAnimation
+import com.captionsapp.studio.model.WatermarkBlendMode
+import com.captionsapp.studio.model.WatermarkItem
 import com.captionsapp.studio.model.VideoClip
 import com.captionsapp.studio.model.buildTimeline
 import com.captionsapp.studio.model.computeCoverBaseScales
@@ -133,7 +136,8 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
             transitionDurationMs = st.transitionDurationMs,
             ambientPreset = safeAmbientPreset,
             ambientVolume = st.ambient.volume,
-            ambientFadeEdges = st.ambient.fadeEdges
+            ambientFadeEdges = st.ambient.fadeEdges,
+            watermarks = st.watermarks
         )
     }
 
@@ -185,6 +189,7 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
                         depth = snap.depth,
                         transitionType = snap.transitionType,
                         transitionDurationMs = snap.transitionDurationMs,
+                        watermarks = snap.watermarks,
                         ambient = base.ambient.copy(
                             preset = snap.ambientPreset,
                             volume = snap.ambientVolume,
@@ -591,6 +596,7 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
                 depth = preset.depth,
                 transitionType = preset.transitionType,
                 transitionDurationMs = preset.transitionDurationMs,
+                watermarks = if (preset.watermarks.isNotEmpty()) preset.watermarks else st.watermarks,
                 ambient = st.ambient.copy(
                     preset = preset.ambientPreset,
                     volume = preset.ambientVolume,
@@ -2290,4 +2296,57 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
     fun dismissExportDialog() {
         _uiState.update { it.copy(exportState = ExportProgressState.Idle) }
     }
+
+    // --- Persistent Multi-Box Watermarks ---
+
+    fun addWatermark(): String {
+        val current = _uiState.value.watermarks
+        val defaultPositions = listOf(
+            50f to 14f,
+            50f to 86f,
+            24f to 14f,
+            76f to 86f,
+            50f to 50f
+        )
+        val (px, py) = defaultPositions[current.size % defaultPositions.size]
+        val item = WatermarkItem(
+            text = if (current.isEmpty()) "@captionsapp" else "Watermark ${current.size + 1}",
+            posXPercent = px,
+            posYPercent = py,
+            fontSizePx = 56f,
+            opacity = 62f,
+            colorArgb = COLOR_WHITE_ARGB,
+            designStyle = TextDesignStyle.CLEAN,
+            animation = WatermarkAnimation.NONE,
+            blendMode = WatermarkBlendMode.SCREEN,
+            enabled = true
+        )
+        _uiState.update { it.copy(watermarks = it.watermarks + item, activePresetId = null) }
+        return item.id
+    }
+
+    fun duplicateWatermark(id: String): String? {
+        val orig = _uiState.value.watermarks.firstOrNull { it.id == id } ?: return null
+        val copy = orig.copy(
+            id = java.util.UUID.randomUUID().toString(),
+            posXPercent = (orig.posXPercent + 6f).coerceIn(8f, 92f),
+            posYPercent = (orig.posYPercent + 8f).coerceIn(8f, 92f)
+        )
+        _uiState.update { it.copy(watermarks = it.watermarks + copy, activePresetId = null) }
+        return copy.id
+    }
+
+    fun deleteWatermark(id: String) {
+        _uiState.update { it.copy(watermarks = it.watermarks.filterNot { wm -> wm.id == id }, activePresetId = null) }
+    }
+
+    fun updateWatermark(id: String, transform: (WatermarkItem) -> WatermarkItem) {
+        _uiState.update { st ->
+            st.copy(
+                watermarks = st.watermarks.map { if (it.id == id) transform(it) else it },
+                activePresetId = null
+            )
+        }
+    }
+
 }

@@ -18,6 +18,9 @@ import com.captionsapp.studio.model.TextCaseMode
 import com.captionsapp.studio.model.TextDesignStyle
 import com.captionsapp.studio.model.TextGradientTheme
 import com.captionsapp.studio.model.TransitionType
+import com.captionsapp.studio.model.WatermarkAnimation
+import com.captionsapp.studio.model.WatermarkBlendMode
+import com.captionsapp.studio.model.WatermarkItem
 import org.json.JSONArray
 import org.json.JSONObject
 
@@ -174,6 +177,24 @@ object PresetStore {
             put("ambientPreset", p.ambientPreset.name)
             put("ambientVolume", p.ambientVolume.toDouble())
             put("ambientFadeEdges", p.ambientFadeEdges)
+            put("watermarks", JSONArray().apply {
+                p.watermarks.forEach { wm ->
+                    put(JSONObject().apply {
+                        put("id", wm.id)
+                        put("text", wm.text)
+                        put("posXPercent", wm.posXPercent.toDouble())
+                        put("posYPercent", wm.posYPercent.toDouble())
+                        put("fontSizePx", wm.fontSizePx.toDouble())
+                        put("opacity", wm.opacity.toDouble())
+                        put("rotationDeg", wm.rotationDeg.toDouble())
+                        put("colorArgb", wm.colorArgb)
+                        put("designStyle", wm.designStyle.name)
+                        put("animation", wm.animation.name)
+                        put("blendMode", wm.blendMode.name)
+                        put("enabled", wm.enabled)
+                    })
+                }
+            })
         }
     }
 
@@ -265,7 +286,31 @@ object PresetStore {
             transitionDurationMs = obj.optLong("transitionDurationMs", 180L).coerceIn(60L, 600L),
             ambientPreset = safeAmbient,
             ambientVolume = obj.optDouble("ambientVolume", 45.0).toFloat().coerceIn(5f, 100f),
-            ambientFadeEdges = obj.optBoolean("ambientFadeEdges", true)
+            ambientFadeEdges = obj.optBoolean("ambientFadeEdges", true),
+            watermarks = buildList {
+                val arr = obj.optJSONArray("watermarks")
+                if (arr != null) {
+                    for (i in 0 until arr.length()) {
+                        val w = arr.optJSONObject(i) ?: continue
+                        add(
+                            WatermarkItem(
+                                id = w.optString("id", java.util.UUID.randomUUID().toString()),
+                                text = w.optString("text", "@captionsapp"),
+                                posXPercent = w.optDouble("posXPercent", 50.0).toFloat().coerceIn(5f, 95f),
+                                posYPercent = w.optDouble("posYPercent", 14.0).toFloat().coerceIn(5f, 95f),
+                                fontSizePx = w.optDouble("fontSizePx", 58.0).toFloat().coerceIn(24f, 180f),
+                                opacity = w.optDouble("opacity", 58.0).toFloat().coerceIn(10f, 100f),
+                                rotationDeg = w.optDouble("rotationDeg", 0.0).toFloat().coerceIn(-45f, 45f),
+                                colorArgb = w.optInt("colorArgb", COLOR_WHITE_ARGB),
+                                designStyle = safeEnum(w.optString("designStyle"), TextDesignStyle.CLEAN),
+                                animation = safeEnum(w.optString("animation"), WatermarkAnimation.NONE),
+                                blendMode = safeEnum(w.optString("blendMode"), WatermarkBlendMode.SCREEN),
+                                enabled = w.optBoolean("enabled", true)
+                            )
+                        )
+                    }
+                }
+            }
         )
     }
 }

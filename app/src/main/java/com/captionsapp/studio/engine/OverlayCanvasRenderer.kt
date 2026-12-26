@@ -2,6 +2,8 @@ package com.captionsapp.studio.engine
 
 import android.content.Context
 import android.graphics.Bitmap
+import android.graphics.BlendMode
+import android.os.Build
 import android.graphics.BlurMaskFilter
 import android.graphics.Canvas
 import android.graphics.Color
@@ -23,6 +25,9 @@ import com.captionsapp.studio.model.StyledWord
 import com.captionsapp.studio.model.TextAnimationType
 import com.captionsapp.studio.model.TextDesignStyle
 import com.captionsapp.studio.model.TransitionType
+import com.captionsapp.studio.model.WatermarkAnimation
+import com.captionsapp.studio.model.WatermarkBlendMode
+import com.captionsapp.studio.model.WatermarkItem
 import com.captionsapp.studio.model.VoiceCaptionSegment
 import kotlin.math.cos
 import kotlin.math.exp
@@ -1351,4 +1356,185 @@ object OverlayCanvasRenderer {
         val b = (Color.blue(argb) * factor).roundToInt().coerceIn(0, 255)
         return Color.argb(Color.alpha(argb), r, g, b)
     }
+
+    private fun mapWatermarkBlendMode(mode: WatermarkBlendMode): BlendMode {
+        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            when (mode) {
+                WatermarkBlendMode.NORMAL -> BlendMode.SRC_OVER
+                WatermarkBlendMode.SCREEN -> BlendMode.SCREEN
+                WatermarkBlendMode.OVERLAY -> BlendMode.OVERLAY
+                WatermarkBlendMode.ADD -> BlendMode.PLUS
+                WatermarkBlendMode.SOFT_LIGHT -> BlendMode.SOFT_LIGHT
+                WatermarkBlendMode.LIGHTEN -> BlendMode.LIGHTEN
+                WatermarkBlendMode.MULTIPLY -> BlendMode.MULTIPLY
+                WatermarkBlendMode.DIFFERENCE -> BlendMode.DIFFERENCE
+            }
+        } else {
+            BlendMode.SRC_OVER
+        }
+    }
+
+    private fun triangleWave01(phase: Float): Float {
+        val f = ((phase % 2f) + 2f) % 2f
+        return if (f <= 1f) f else (2f - f)
+    }
+
+    fun drawWatermarks(
+        canvas: Canvas,
+        width: Int,
+        height: Int,
+        context: Context,
+        watermarks: List<WatermarkItem>,
+        captionStyle: CaptionStyle,
+        fontOption: FontOption?,
+        globalTimeMs: Long,
+        applyCanvasBlendMode: Boolean = true
+    ) {
+        if (width <= 0 || height <= 0 || watermarks.isEmpty()) return
+        for (wm in watermarks) {
+            if (!wm.enabled || wm.text.isBlank()) continue
+            drawSingleWatermark(
+                canvas = canvas,
+                width = width,
+                height = height,
+                context = context,
+                watermark = wm,
+                captionStyle = captionStyle,
+                fontOption = fontOption,
+                globalTimeMs = globalTimeMs,
+                applyCanvasBlendMode = applyCanvasBlendMode
+            )
+        }
+    }
+
+    fun drawSingleWatermark(
+        canvas: Canvas,
+        width: Int,
+        height: Int,
+        context: Context,
+        watermark: WatermarkItem,
+        captionStyle: CaptionStyle,
+        fontOption: FontOption?,
+        globalTimeMs: Long,
+        applyCanvasBlendMode: Boolean = true
+    ) {
+        if (width <= 0 || height <= 0 || !watermark.enabled || watermark.text.isBlank()) return
+        val w = width.toFloat()
+        val h = height.toFloat()
+        val scaleFactor = min(w, h) / 1080f
+        val t = globalTimeMs / 1000f
+
+        var animDx = 0f
+        var animDy = 0f
+        var animScale = 1f
+        var animAlphaMul = 1f
+        var animRotDeg = 0f
+        var effectivePosX = watermark.posXPercent
+        var effectivePosY = watermark.posYPercent
+
+        when (watermark.animation) {
+            WatermarkAnimation.NONE -> Unit
+            WatermarkAnimation.FLOAT -> {
+                animDy = sin(t * 1.9f) * 16f * scaleFactor
+            }
+            WatermarkAnimation.BREATHE -> {
+                val p = sin(t * 2.2f)
+                animScale = 1f + 0.065f * p
+                animAlphaMul = 0.80f + 0.20f * p
+            }
+            WatermarkAnimation.DRIFT_X -> {
+                animDx = sin(t * 0.85f) * (w * 0.14f)
+            }
+            WatermarkAnimation.BOUNCE_DVD -> {
+                val seedX = (watermark.posXPercent / 100f) * 2f
+                val seedY = (watermark.posYPercent / 100f) * 2f
+                effectivePosX = 16f + triangleWave01(seedX + t * 0.22f) * 68f
+                effectivePosY = 12f + triangleWave01(seedY + t * 0.17f) * 76f
+            }
+            WatermarkAnimation.SHIMMER -> {
+                val p = 0.5f + 0.5f * sin(t * 3.8f)
+                animAlphaMul = 0.55f + 0.45f * p
+                animScale = 1f + 0.028f * p
+            }
+            WatermarkAnimation.ROTATE_SWAY -> {
+                animRotDeg = sin(t * 1.6f) * 7.5f
+            }
+        }
+
+        val finalAlpha = ((watermark.opacity / 100f) * animAlphaMul).coerceIn(0.04f, 1f)
+        val layerPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            alpha = (finalAlpha * 255f).roundToInt().coerceIn(1, 255)
+            if (applyCanvasBlendMode && Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                blendMode = mapWatermarkBlendMode(watermark.blendMode)
+            }
+        }
+
+        val saveCount = canvas.saveLayer(0f, 0f, w, h, layerPaint)
+        try {
+            val pivotX = (effectivePosX / 100f) * w + animDx
+            val pivotY = (effectivePosY / 100f) * h + animDy
+            val totalRot = watermark.rotationDeg + animRotDeg
+
+            canvas.save()
+            if (animDx != 0f || animDy != 0f) {
+                canvas.translate(animDx, animDy)
+            }
+            if (totalRot != 0f || animScale != 1f) {
+                canvas.translate(pivotX - animDx, pivotY - animDy)
+                if (totalRot != 0f) canvas.rotate(totalRot)
+                if (animScale != 1f) canvas.scale(animScale, animScale)
+                canvas.translate(-(pivotX - animDx), -(pivotY - animDy))
+            }
+
+            val rawTokens = watermark.text.trim().split(Regex("\\s+")).filter { it.isNotEmpty() }
+            val wordInputs = rawTokens.mapIndexed { idx, tok ->
+                WordRenderInput(
+                    word = StyledWord(
+                        index = idx,
+                        rawText = tok,
+                        displayText = tok,
+                        isItalic = false,
+                        colorArgb = watermark.colorArgb,
+                        hasExplicitColor = watermark.colorArgb != COLOR_WHITE_ARGB
+                    ),
+                    isActiveWord = false,
+                    wordStartOffsetMs = 0L
+                )
+            }
+
+            val wmStyle = captionStyle.copy(
+                fontSizePx = watermark.fontSizePx,
+                posXPercent = effectivePosX,
+                posYPercent = effectivePosY,
+                maxWidthPercent = 88f,
+                popAnim = false,
+                dimBackground = false,
+                designStyle = watermark.designStyle,
+                animationType = TextAnimationType.NONE,
+                designIntensity = 82f
+            )
+
+            drawCaptionWords(
+                canvas = canvas,
+                w = w,
+                h = h,
+                scaleFactor = scaleFactor,
+                context = context,
+                wordInputs = wordInputs,
+                captionStyle = wmStyle,
+                effectiveAnim = TextAnimationType.NONE,
+                fontOption = fontOption,
+                focus = FocusPointConfig(enabled = false),
+                localTimeMs = 1000L,
+                segmentDurationMs = 1000L,
+                globalTimeSec = t,
+                accentColorArgb = watermark.colorArgb,
+                settledPreviewOverride = true
+            )
+            canvas.restore()
+        } finally {
+            canvas.restoreToCount(saveCount)
+        }
+    }
+
 }

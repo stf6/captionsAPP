@@ -364,6 +364,16 @@ object VideoExporter {
                 }
                 add(OverlayEffect(ImmutableList.of(dynamicOverlay)))
             }
+            if (state.watermarks.any { it.enabled && it.text.isNotBlank() }) {
+                add(
+                    WatermarkGlEffect(
+                        appContext = context.applicationContext,
+                        watermarks = state.watermarks,
+                        captionStyle = state.style,
+                        fontOption = fontOption
+                    )
+                )
+            }
         }
 
         val composition = Composition.Builder(sequences)
