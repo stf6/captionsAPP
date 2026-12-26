@@ -53,6 +53,11 @@ enum class TextCaseMode(val label: String) {
     UPPER("UPPERCASE")
 }
 
+enum class CaptionTimingMode(val label: String) {
+    CLIP_SYNCED("Clip-Synced"),
+    VOICE_SYNCED("Voice-Synced")
+}
+
 enum class TransitionType(val label: String) {
     NONE("Hard Cut"),
     DIP_BLACK("Soft Black Dip"),
@@ -114,6 +119,45 @@ data class AmbientAudioConfig(
     val fadeEdges: Boolean = true,
     val customUri: Uri? = null,
     val customDisplayName: String = ""
+)
+
+data class TimedWord(
+    val index: Int,
+    val text: String,
+    val startMs: Long,
+    val endMs: Long
+)
+
+data class StyledTimedWord(
+    val word: StyledWord,
+    val startMs: Long,
+    val endMs: Long
+)
+
+data class VoiceCaptionSegment(
+    val index: Int,
+    val startMs: Long,
+    val endMs: Long,
+    val words: List<StyledTimedWord>
+)
+
+data class VoiceCaptionConfig(
+    val sourceUri: Uri? = null,
+    val sourceDisplayName: String = "",
+    val sourceIsVideo: Boolean = false,
+    val sourceClipId: String? = null,
+    val sourceDurationMs: Long = 0L,
+    val includeInMix: Boolean = true,
+    val volume: Float = 100f,
+    val timingMode: CaptionTimingMode = CaptionTimingMode.CLIP_SYNCED,
+    val activeWordHighlight: Boolean = true,
+    val keepMyScriptOnTranscribe: Boolean = false,
+    val timedWords: List<TimedWord> = emptyList(),
+    val modelReady: Boolean = false,
+    val isDownloadingModel: Boolean = false,
+    val isTranscribing: Boolean = false,
+    val progress: Float = 0f,
+    val statusText: String = ""
 )
 
 data class FontOption(
@@ -372,7 +416,8 @@ data class StyledWord(
     val displayText: String,
     val colorArgb: Int,
     val isItalic: Boolean,
-    val segmentIndex: Int
+    val segmentIndex: Int,
+    val hasExplicitColor: Boolean = false
 )
 
 data class CaptionSegment(
@@ -452,6 +497,7 @@ data class EditorUiState(
     val ambient: AmbientAudioConfig = AmbientAudioConfig(),
     val ambientPreviewUri: Uri? = null,
     val isAuditioningAudio: Boolean = false,
+    val voice: VoiceCaptionConfig = VoiceCaptionConfig(),
     val availableFonts: List<FontOption> = BUILTIN_FONTS,
     val savedPresets: List<StylePreset> = BUILTIN_STYLE_PRESETS,
     val activePresetId: String? = null,
@@ -498,6 +544,7 @@ fun parseCaptions(
             clean = clean.substring(1, clean.length - 1)
         }
 
+        val explicit = wordColors.containsKey(wordIdx) || inlinePink
         val resolvedColor = wordColors[wordIdx] ?: if (inlinePink) accentColorArgb else COLOR_WHITE_ARGB
         val entry = StyledWord(
             index = wordIdx,
@@ -505,7 +552,8 @@ fun parseCaptions(
             displayText = applyCase(clean, textCase),
             colorArgb = resolvedColor,
             isItalic = inlineItalic,
-            segmentIndex = segIndex
+            segmentIndex = segIndex,
+            hasExplicitColor = explicit
         )
         words.add(entry)
         wordIdx += 1
@@ -535,6 +583,106 @@ fun parseCaptions(
     return words to segments
 }
 
+// Groups voice-timed words into display phrases while preserving per-word styling & exact ms bounds.
+fun buildVoiceSegments(
+    styledWords: List<StyledWord>,
+    timedWords: List<TimedWord>,
+    splitMode: SplitMode
+): List<VoiceCaptionSegment> {
+    if (timedWords.isEmpty()) return emptyList()
+
+    val combined = timedWords.mapIndexed { i, tw ->
+        val styled = styledWords.getOrNull(i) ?: StyledWord(
+            index = i,
+            rawText = tw.text,
+            displayText = tw.text,
+            colorArgb = COLOR_WHITE_ARGB,
+            isItalic = false,
+            segmentIndex = i,
+            hasExplicitColor = false
+        )
+        StyledTimedWord(
+            word = styled,
+            startMs = tw.startMs.coerceAtLeast(0L),
+            endMs = max(tw.startMs + 60L, tw.endMs)
+        )
+    }
+
+    val segments = mutableListOf<VoiceCaptionSegment>()
+    if (splitMode == SplitMode.LINES) {
+        // Respect line breaks from styledWords' segmentIndex OR split on pauses > 450ms / 5 words
+        var chunk = mutableListOf<StyledTimedWord>()
+        for (i in combined.indices) {
+            val item = combined[i]
+            val prev = chunk.lastOrNull()
+            val shouldBreak = prev != null && (
+                (item.word.segmentIndex != prev.word.segmentIndex && i < styledWords.size) ||
+                    (item.startMs - prev.endMs > 450L) ||
+                    chunk.size >= 5
+                )
+            if (shouldBreak) {
+                segments.add(
+                    VoiceCaptionSegment(
+                        index = segments.size,
+                        startMs = chunk.first().startMs,
+                        endMs = chunk.last().endMs,
+                        words = chunk.toList()
+                    )
+                )
+                chunk = mutableListOf()
+            }
+            chunk.add(item)
+        }
+        if (chunk.isNotEmpty()) {
+            segments.add(
+                VoiceCaptionSegment(
+                    index = segments.size,
+                    startMs = chunk.first().startMs,
+                    endMs = chunk.last().endMs,
+                    words = chunk.toList()
+                )
+            )
+        }
+    } else {
+        val perGroup = max(1, splitMode.wordsPerClip)
+        var i = 0
+        while (i < combined.size) {
+            val endIdx = min(combined.size, i + perGroup)
+            val slice = combined.subList(i, endIdx)
+            segments.add(
+                VoiceCaptionSegment(
+                    index = segments.size,
+                    startMs = slice.first().startMs,
+                    endMs = slice.last().endMs,
+                    words = slice.toList()
+                )
+            )
+            i = endIdx
+        }
+    }
+
+    // Bridge tiny visual gaps (< 180ms) between adjacent voice segments so captions never flicker
+    return segments.mapIndexed { idx, seg ->
+        val next = segments.getOrNull(idx + 1)
+        val bridgedEnd = if (next != null && next.startMs > seg.endMs && next.startMs - seg.endMs <= 180L) {
+            next.startMs
+        } else {
+            seg.endMs
+        }
+        seg.copy(endMs = bridgedEnd)
+    }
+}
+
+fun findVoiceSegmentAt(segments: List<VoiceCaptionSegment>, timeMs: Long): VoiceCaptionSegment? {
+    if (segments.isEmpty()) return null
+    for (seg in segments) {
+        if (timeMs in seg.startMs..seg.endMs) {
+            return seg
+        }
+    }
+    return null
+}
+
 data class EffectiveTrim(
     val trimStartMs: Long,
     val trimDurationMs: Long,
@@ -556,7 +704,9 @@ data class TimelinePlan(
     val entries: List<TimelineEntry>,
     val totalDurationMs: Long,
     val words: List<StyledWord>,
-    val segments: List<CaptionSegment>
+    val segments: List<CaptionSegment>,
+    val voiceSegments: List<VoiceCaptionSegment> = emptyList(),
+    val isVoiceSynced: Boolean = false
 )
 
 fun buildTimeline(state: EditorUiState): TimelinePlan {
@@ -568,25 +718,75 @@ fun buildTimeline(state: EditorUiState): TimelinePlan {
         accentColorArgb = state.accentColorArgb
     )
 
+    val voiceActive = state.voice.timingMode == CaptionTimingMode.VOICE_SYNCED && state.voice.timedWords.isNotEmpty()
+    val voiceSegments = if (voiceActive) {
+        buildVoiceSegments(words, state.voice.timedWords, state.splitMode)
+    } else {
+        emptyList()
+    }
+
     if (state.clips.isEmpty()) {
-        return TimelinePlan(emptyList(), 0L, words, segments)
+        return TimelinePlan(emptyList(), 0L, words, segments, voiceSegments, voiceActive)
+    }
+
+    val keepAudio = state.exportConfig.keepClipAudio
+    val entries = ArrayList<TimelineEntry>()
+    var cursor = 0L
+
+    if (voiceActive && state.loopClipsToCaptions) {
+        // Loop visual clips smoothly to cover the full voiceover/transcript duration!
+        val voiceEndMs = max(
+            state.voice.sourceDurationMs,
+            voiceSegments.lastOrNull()?.endMs ?: 0L
+        ).coerceAtLeast(1000L)
+        var i = 0
+        val maxEntriesGuard = 400
+        while ((i < state.clips.size || cursor < voiceEndMs) && i < maxEntriesGuard) {
+            val clipIndex = i % state.clips.size
+            val clip = state.clips[clipIndex]
+            val trim = effectiveTrim(clip, state.globalTrimEnabled, state.globalTrimMs)
+            val useSlice = hasMatchingNormalizedSlice(clip, trim.trimStartMs, trim.trimDurationMs, keepAudio)
+            val resolvedUri = if (useSlice) clip.normalizedSliceUri!! else clip.uri
+            val resolvedStart = if (useSlice) 0L else trim.trimStartMs
+            val dur = if (i >= state.clips.size && cursor + trim.trimDurationMs > voiceEndMs + 300L) {
+                max(250L, voiceEndMs - cursor)
+            } else {
+                trim.trimDurationMs
+            }
+
+            entries.add(
+                TimelineEntry(
+                    entryIndex = i,
+                    clipIndex = clipIndex,
+                    clip = clip,
+                    clipStartMs = trim.trimStartMs,
+                    playbackUri = resolvedUri,
+                    playbackStartMs = resolvedStart,
+                    isUsingNormalizedSlice = useSlice && dur == trim.trimDurationMs,
+                    durationMs = dur,
+                    startTimeMs = cursor,
+                    endTimeMs = cursor + dur,
+                    words = emptyList()
+                )
+            )
+            cursor += dur
+            i += 1
+        }
+        return TimelinePlan(entries, cursor, words, segments, voiceSegments, true)
     }
 
     val totalEntries = when {
+        voiceActive -> state.clips.size
         segments.isEmpty() -> state.clips.size
         state.loopClipsToCaptions -> max(state.clips.size, segments.size)
         else -> state.clips.size
     }
 
-    val entries = ArrayList<TimelineEntry>(totalEntries)
-    val keepAudio = state.exportConfig.keepClipAudio
-    var cursor = 0L
-
     for (i in 0 until totalEntries) {
         val clipIndex = i % state.clips.size
         val clip = state.clips[clipIndex]
         val trim = effectiveTrim(clip, state.globalTrimEnabled, state.globalTrimMs)
-        val seg = segments.getOrNull(i)
+        val seg = if (voiceActive) null else segments.getOrNull(i)
         val useSlice = hasMatchingNormalizedSlice(clip, trim.trimStartMs, trim.trimDurationMs, keepAudio)
         val resolvedUri = if (useSlice) clip.normalizedSliceUri!! else clip.uri
         val resolvedStart = if (useSlice) 0L else trim.trimStartMs
@@ -609,7 +809,7 @@ fun buildTimeline(state: EditorUiState): TimelinePlan {
         cursor += trim.trimDurationMs
     }
 
-    return TimelinePlan(entries, cursor, words, segments)
+    return TimelinePlan(entries, cursor, words, segments, voiceSegments, voiceActive)
 }
 
 data class ActiveTimelinePosition(

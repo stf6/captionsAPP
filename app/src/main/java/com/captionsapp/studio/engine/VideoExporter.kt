@@ -42,6 +42,7 @@ import com.captionsapp.studio.model.TransitionType
 import com.captionsapp.studio.model.buildTimeline
 import com.captionsapp.studio.model.computeCoverBaseScales
 import com.captionsapp.studio.model.findEntryAt
+import com.captionsapp.studio.model.findVoiceSegmentAt
 import com.google.common.collect.ImmutableList
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.suspendCancellableCoroutine
@@ -88,10 +89,6 @@ object VideoExporter {
         override fun getMatrix(presentationTimeUs: Long): Matrix = matrix
     }
 
-    // Dynamic trim-slice hardware normalizer:
-    // Re-encodes ONLY the active [startMs, startMs + durationMs] window (~150-300ms per 1s clip)
-    // to clean constant-30fps SDR H.264 starting on an I-frame at 0.00s. Strips audio when muted
-    // so audio-priming offsets can never stall frame 0.
     suspend fun normalizeClipSlice(
         context: Context,
         sourceUri: Uri,
@@ -106,7 +103,6 @@ object VideoExporter {
         if (outFile.exists()) outFile.delete()
 
         val safeStart = startMs.coerceIn(0L, max(0L, sourceDurationMs - 200L))
-        // Add a tiny 40ms safety tail when room exists so frame rounding at 30fps never comes up 1 frame short
         val paddedEnd = min(sourceDurationMs, safeStart + durationMs + 40L)
         val safeEnd = max(safeStart + 200L, paddedEnd).coerceAtMost(sourceDurationMs)
 
@@ -157,6 +153,7 @@ object VideoExporter {
             null
         }
 
+        // 1. Meditative / Custom Ambient Audio Track (looping)
         var tempAmbientWav: File? = null
         val ambientSequence: EditedMediaItemSequence? = when (state.ambient.preset) {
             AmbientPreset.NONE -> null
@@ -195,6 +192,42 @@ object VideoExporter {
             }
         }
 
+        // 2. Voiceover Track (from separate audio clip OR extracted from a video file, clipped to timeline length)
+        val voiceUri = state.voice.sourceUri
+        val voiceSequence: EditedMediaItemSequence? = if (voiceUri != null && state.voice.includeInMix) {
+            val voiceEndMs = if (state.voice.sourceDurationMs > 0L) {
+                min(state.voice.sourceDurationMs, plan.totalDurationMs)
+            } else {
+                plan.totalDurationMs
+            }.coerceAtLeast(200L)
+
+            val voiceMediaItem = MediaItem.Builder()
+                .setUri(voiceUri)
+                .setClippingConfiguration(
+                    MediaItem.ClippingConfiguration.Builder()
+                        .setStartPositionMs(0L)
+                        .setEndPositionMs(voiceEndMs)
+                        .build()
+                )
+                .build()
+
+            val voiceVol = (state.voice.volume / 100f).coerceIn(0.05f, 1.0f)
+            val voiceProc = AudioGainFadeProcessor(
+                volumeLinear = voiceVol,
+                fadeEdges = false,
+                totalDurationMs = voiceEndMs
+            )
+
+            val voiceEdited = EditedMediaItem.Builder(voiceMediaItem)
+                .setRemoveVideo(true)
+                .setEffects(Effects(listOf(voiceProc), emptyList()))
+                .build()
+
+            EditedMediaItemSequence(ImmutableList.of(voiceEdited))
+        } else {
+            null
+        }
+
         val (outW, outH) = state.aspectRatio.dimensionsForShortSide(state.exportConfig.shortSidePx)
         val fontOption = state.availableFonts.firstOrNull { it.id == state.style.fontId }
             ?: state.availableFonts.firstOrNull()
@@ -204,7 +237,8 @@ object VideoExporter {
         if (tempFile.exists()) tempFile.delete()
 
         val needsDynamicRedrawPerFrame =
-            state.style.popAnim ||
+            plan.isVoiceSynced ||
+                state.style.popAnim ||
                 (state.focus.enabled && state.focus.pulse) ||
                 state.transitionType != TransitionType.NONE
 
@@ -234,6 +268,8 @@ object VideoExporter {
                 val canvas = canvases[bufIdx]
                 canvas.drawColor(Color.TRANSPARENT, PorterDuff.Mode.CLEAR)
 
+                val voiceSeg = if (plan.isVoiceSynced) findVoiceSegmentAt(plan.voiceSegments, timeMs) else null
+
                 OverlayCanvasRenderer.drawOverlay(
                     canvas = canvas,
                     width = outW,
@@ -248,7 +284,11 @@ object VideoExporter {
                     transitionType = state.transitionType,
                     transitionDurationMs = state.transitionDurationMs,
                     globalTimeMs = timeMs,
-                    hypnoForPreview = null
+                    hypnoForPreview = null,
+                    voiceSegment = voiceSeg,
+                    isVoiceSynced = plan.isVoiceSynced,
+                    activeWordHighlight = state.voice.activeWordHighlight,
+                    accentColorArgb = state.accentColorArgb
                 )
 
                 return buffers[bufIdx]
@@ -288,6 +328,7 @@ object VideoExporter {
         val sequences = buildList {
             add(videoSequence)
             if (ambientSequence != null) add(ambientSequence)
+            if (voiceSequence != null) add(voiceSequence)
         }
 
         val compositionVideoEffects = buildList<Effect> {

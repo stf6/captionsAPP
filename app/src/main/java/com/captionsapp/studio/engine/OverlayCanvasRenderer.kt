@@ -17,6 +17,7 @@ import com.captionsapp.studio.model.FontOption
 import com.captionsapp.studio.model.HypnoOverlayConfig
 import com.captionsapp.studio.model.StyledWord
 import com.captionsapp.studio.model.TransitionType
+import com.captionsapp.studio.model.VoiceCaptionSegment
 import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.pow
@@ -30,7 +31,8 @@ object OverlayCanvasRenderer {
     private data class MeasuredWord(
         val word: StyledWord,
         val width: Float,
-        val italic: Boolean
+        val italic: Boolean,
+        val overrideColorArgb: Int? = null
     )
 
     private data class WrappedLine(
@@ -52,7 +54,11 @@ object OverlayCanvasRenderer {
         transitionType: TransitionType,
         transitionDurationMs: Long,
         globalTimeMs: Long,
-        hypnoForPreview: HypnoOverlayConfig? = null
+        hypnoForPreview: HypnoOverlayConfig? = null,
+        voiceSegment: VoiceCaptionSegment? = null,
+        isVoiceSynced: Boolean = false,
+        activeWordHighlight: Boolean = false,
+        accentColorArgb: Int = Color.WHITE
     ) {
         val w = width.toFloat()
         val h = height.toFloat()
@@ -106,22 +112,50 @@ object OverlayCanvasRenderer {
             )
         }
 
-        // 5. Styled Serif Captions (auto-positioned cleanly below Center Focus Point when enabled)
-        val words = active?.entry?.words ?: previewWordsFallback
-        val localTimeSec = (active?.localTimeMs ?: 500L) / 1000f
-        if (words.isNotEmpty()) {
-            drawCaptionWords(
-                canvas = canvas,
-                w = w,
-                h = h,
-                scaleFactor = scaleFactor,
-                context = context,
-                words = words,
-                style = style,
-                fontOption = fontOption,
-                focus = focus,
-                localTimeSec = localTimeSec
-            )
+        // 5. Styled Serif Captions (Clip-Synced OR Voice-Synced with optional active-word highlight)
+        if (isVoiceSynced) {
+            val seg = voiceSegment ?: return
+            val wordsWithColors = seg.words.map { stw ->
+                val isSpokenNow = globalTimeMs in stw.startMs..stw.endMs
+                val colorOverride = if (activeWordHighlight && seg.words.size > 1 && isSpokenNow && !stw.word.hasExplicitColor) {
+                    accentColorArgb
+                } else {
+                    null
+                }
+                stw.word to colorOverride
+            }
+            val segLocalSec = max(0L, globalTimeMs - seg.startMs) / 1000f
+            if (wordsWithColors.isNotEmpty()) {
+                drawCaptionWords(
+                    canvas = canvas,
+                    w = w,
+                    h = h,
+                    scaleFactor = scaleFactor,
+                    context = context,
+                    wordsWithOverrides = wordsWithColors,
+                    style = style,
+                    fontOption = fontOption,
+                    focus = focus,
+                    localTimeSec = segLocalSec
+                )
+            }
+        } else {
+            val words = active?.entry?.words ?: previewWordsFallback
+            val localTimeSec = (active?.localTimeMs ?: 500L) / 1000f
+            if (words.isNotEmpty()) {
+                drawCaptionWords(
+                    canvas = canvas,
+                    w = w,
+                    h = h,
+                    scaleFactor = scaleFactor,
+                    context = context,
+                    wordsWithOverrides = words.map { it to null },
+                    style = style,
+                    fontOption = fontOption,
+                    focus = focus,
+                    localTimeSec = localTimeSec
+                )
+            }
         }
     }
 
@@ -271,7 +305,7 @@ object OverlayCanvasRenderer {
         h: Float,
         scaleFactor: Float,
         context: Context,
-        words: List<StyledWord>,
+        wordsWithOverrides: List<Pair<StyledWord, Int?>>,
         style: CaptionStyle,
         fontOption: FontOption?,
         focus: FocusPointConfig,
@@ -292,12 +326,12 @@ object OverlayCanvasRenderer {
         val spaceWidth = paint.measureText(" ")
 
         var longestWordWidth = 0f
-        val measured = words.map { word ->
+        val measured = wordsWithOverrides.map { (word, colorOverride) ->
             val useItalic = style.isItalic || word.isItalic
             paint.typeface = if (useItalic) italicTypeface else regularTypeface
             val mw = paint.measureText(word.displayText)
             if (mw > longestWordWidth) longestWordWidth = mw
-            MeasuredWord(word, mw, useItalic)
+            MeasuredWord(word, mw, useItalic, colorOverride)
         }
 
         val fitScale = if (longestWordWidth > maxLineWidth && longestWordWidth > 0f) {
@@ -378,7 +412,7 @@ object OverlayCanvasRenderer {
             var x = -line.width / 2f
             line.words.forEachIndexed { wIdx, mw ->
                 paint.typeface = if (mw.italic) italicTypeface else regularTypeface
-                paint.color = mw.word.colorArgb
+                paint.color = mw.overrideColorArgb ?: mw.word.colorArgb
                 canvas.drawText(mw.word.displayText, x, yCenter + baselineOffset, paint)
                 x += mw.width + if (wIdx < line.words.lastIndex) spaceWidth else 0f
             }

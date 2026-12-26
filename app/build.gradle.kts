@@ -12,8 +12,8 @@ android {
         applicationId = "com.captionsapp.studio"
         minSdk = 26
         targetSdk = 35
-        versionCode = 7
-        versionName = "0.4.0-presets"
+        versionCode = 8
+        versionName = "0.5.0-voice"
     }
 
     buildTypes {
@@ -66,4 +66,8 @@ dependencies {
     implementation("androidx.media3:media3-effect:$media3Version")
     implementation("androidx.media3:media3-ui:$media3Version")
     implementation("androidx.media3:media3-common:$media3Version")
+
+    // Offline on-device English Speech-to-Text with word-level timestamps (16KB page-size compliant)
+    implementation("net.java.dev.jna:jna:5.18.1@aar")
+    implementation("com.alphacephei:vosk-android:0.3.75@aar")
 }
