@@ -1,0 +1,303 @@
+package com.captionsapp.studio.engine
+
+import android.content.ContentValues
+import android.content.Context
+import android.graphics.Bitmap
+import android.graphics.Canvas
+import android.graphics.Color
+import android.graphics.PorterDuff
+import android.os.Build
+import android.os.Environment
+import android.os.Handler
+import android.os.Looper
+import android.provider.MediaStore
+import androidx.annotation.OptIn
+import androidx.media3.common.Effect
+import androidx.media3.common.MediaItem
+import androidx.media3.common.MimeTypes
+import androidx.media3.common.util.UnstableApi
+import androidx.media3.effect.BitmapOverlay
+import androidx.media3.effect.DefaultVideoFrameProcessor
+import androidx.media3.effect.OverlayEffect
+import androidx.media3.effect.Presentation
+import androidx.media3.effect.TextureOverlay
+import androidx.media3.transformer.Composition
+import androidx.media3.transformer.EditedMediaItem
+import androidx.media3.transformer.EditedMediaItemSequence
+import androidx.media3.transformer.Effects
+import androidx.media3.transformer.ExportException
+import androidx.media3.transformer.ExportResult
+import androidx.media3.transformer.ProgressHolder
+import androidx.media3.transformer.Transformer
+import com.captionsapp.studio.model.EditorUiState
+import com.captionsapp.studio.model.FocusMode
+import com.captionsapp.studio.model.TransitionType
+import com.captionsapp.studio.model.buildTimeline
+import com.captionsapp.studio.model.findEntryAt
+import com.google.common.collect.ImmutableList
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlinx.coroutines.withContext
+import java.io.File
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+import kotlin.coroutines.resume
+import kotlin.coroutines.resumeWithException
+
+@OptIn(UnstableApi::class)
+object VideoExporter {
+
+    data class ExportOutput(
+        val savedDisplayPath: String,
+        val durationMs: Long
+    )
+
+    suspend fun exportToGallery(
+        context: Context,
+        state: EditorUiState,
+        onProgress: (Float, String) -> Unit
+    ): ExportOutput {
+        val plan = buildTimeline(state)
+        require(plan.entries.isNotEmpty()) { "Add at least one video clip before exporting." }
+
+        // Preload crisp Apple iOS emoji bitmap before Media3 starts rendering frames
+        val focusEmojiBitmap: Bitmap? = if (state.focus.enabled && state.focus.mode == FocusMode.EMOJI) {
+            onProgress(0.02f, "Loading iOS focus emoji…")
+            EmojiCache.loadIosEmojiBitmap(context, state.focus.emoji)
+        } else {
+            null
+        }
+
+        val (outW, outH) = state.aspectRatio.dimensionsForShortSide(state.exportConfig.shortSidePx)
+        val fontOption = state.availableFonts.firstOrNull { it.id == state.style.fontId }
+            ?: state.availableFonts.firstOrNull()
+
+        val tempDir = File(context.cacheDir, "exports").apply { mkdirs() }
+        val tempFile = File(tempDir, "captionsapp_${System.currentTimeMillis()}.mp4")
+        if (tempFile.exists()) tempFile.delete()
+
+        val needsDynamicRedrawPerFrame =
+            state.style.popAnim ||
+                (state.focus.enabled && state.focus.pulse) ||
+                state.transitionType != TransitionType.NONE
+
+        // Ping-pong 2-bitmap buffer so Media3 BitmapOverlay sees a new Bitmap reference (bitmap != lastBitmap)
+        // whenever content changes, without allocating per-frame Bitmaps.
+        val bmpA = Bitmap.createBitmap(outW, outH, Bitmap.Config.ARGB_8888)
+        val bmpB = Bitmap.createBitmap(outW, outH, Bitmap.Config.ARGB_8888)
+        val buffers = arrayOf(bmpA, bmpB)
+        val canvases = arrayOf(Canvas(bmpA), Canvas(bmpB))
+        var bufIdx = 0
+        var lastRenderedEntryIdx = -2
+        var lastRenderedBucket = -1L
+
+        val dynamicOverlay: TextureOverlay = object : BitmapOverlay() {
+            override fun getBitmap(presentationTimeUs: Long): Bitmap {
+                val timeMs = (presentationTimeUs / 1000L).coerceAtLeast(0L)
+                val active = findEntryAt(plan, timeMs)
+                val entryIdx = active?.entry?.entryIndex ?: -1
+                val bucket = if (needsDynamicRedrawPerFrame) timeMs / 16L else entryIdx.toLong()
+
+                // Reuse unchanged bitmap reference on completely static frames to skip redundant GPU upload
+                if (entryIdx == lastRenderedEntryIdx && bucket == lastRenderedBucket && lastRenderedEntryIdx != -2) {
+                    return buffers[bufIdx]
+                }
+
+                bufIdx = 1 - bufIdx
+                lastRenderedEntryIdx = entryIdx
+                lastRenderedBucket = bucket
+
+                val canvas = canvases[bufIdx]
+                canvas.drawColor(Color.TRANSPARENT, PorterDuff.Mode.CLEAR)
+
+                OverlayCanvasRenderer.drawOverlay(
+                    canvas = canvas,
+                    width = outW,
+                    height = outH,
+                    context = context,
+                    active = active,
+                    previewWordsFallback = emptyList(),
+                    style = state.style,
+                    fontOption = fontOption,
+                    focus = state.focus,
+                    focusEmojiBitmap = focusEmojiBitmap,
+                    transitionType = state.transitionType,
+                    transitionDurationMs = state.transitionDurationMs,
+                    globalTimeMs = timeMs
+                )
+
+                return buffers[bufIdx]
+            }
+        }
+
+        val presentation = Presentation.createForWidthAndHeight(
+            outW,
+            outH,
+            Presentation.LAYOUT_SCALE_TO_FIT_WITH_CROP
+        )
+        val itemEffects = Effects(emptyList(), listOf<Effect>(presentation))
+        val keepAudio = state.exportConfig.keepClipAudio
+
+        val editedItems = plan.entries.map { entry ->
+            val clipping = MediaItem.ClippingConfiguration.Builder()
+                .setStartPositionMs(entry.clipStartMs)
+                .setEndPositionMs(entry.clipStartMs + entry.durationMs)
+                .build()
+
+            val mediaItem = MediaItem.Builder()
+                .setUri(entry.clip.uri)
+                .setClippingConfiguration(clipping)
+                .build()
+
+            EditedMediaItem.Builder(mediaItem)
+                .setRemoveAudio(!keepAudio)
+                .setEffects(itemEffects)
+                .build()
+        }
+
+        val sequence = EditedMediaItemSequence(editedItems)
+        val overlayEffect = OverlayEffect(ImmutableList.of(dynamicOverlay))
+        val composition = Composition.Builder(listOf(sequence))
+            .setEffects(Effects(emptyList(), listOf<Effect>(overlayEffect)))
+            .build()
+
+        try {
+            runTransformerOnMain(
+                context = context,
+                composition = composition,
+                outputPath = tempFile.absolutePath,
+                onProgress = { pct ->
+                    val scaled = 0.05f + pct * 0.90f
+                    onProgress(scaled, "Hardware encoding MP4 (${(pct * 100).toInt()}%)…")
+                }
+            )
+
+            onProgress(0.97f, "Saving to Gallery (Movies/CaptionsAPP)…")
+            val savedPath = saveMp4ToMediaStore(context, tempFile)
+            onProgress(1f, "Saved to Gallery!")
+            return ExportOutput(savedPath, plan.totalDurationMs)
+        } finally {
+            if (!bmpA.isRecycled) bmpA.recycle()
+            if (!bmpB.isRecycled) bmpB.recycle()
+            if (tempFile.exists()) tempFile.delete()
+        }
+    }
+
+    private suspend fun runTransformerOnMain(
+        context: Context,
+        composition: Composition,
+        outputPath: String,
+        onProgress: (Float) -> Unit
+    ) = withContext(Dispatchers.Main) {
+        suspendCancellableCoroutine<Unit> { cont ->
+            val handler = Handler(Looper.getMainLooper())
+            val progressHolder = ProgressHolder()
+            var finished = false
+            var transformer: Transformer? = null
+
+            val pollRunnable = object : Runnable {
+                override fun run() {
+                    if (finished) return
+                    val t = transformer ?: return
+                    val state = t.getProgress(progressHolder)
+                    if (state == Transformer.PROGRESS_STATE_AVAILABLE) {
+                        onProgress((progressHolder.progress / 100f).coerceIn(0f, 1f))
+                    }
+                    handler.postDelayed(this, 120L)
+                }
+            }
+
+            val videoFrameProcessorFactory = DefaultVideoFrameProcessor.Factory.Builder()
+                .setSdrWorkingColorSpace(DefaultVideoFrameProcessor.WORKING_COLOR_SPACE_ORIGINAL)
+                .build()
+
+            transformer = Transformer.Builder(context)
+                .setVideoMimeType(MimeTypes.VIDEO_H264)
+                .setAudioMimeType(MimeTypes.AUDIO_AAC)
+                .setVideoFrameProcessorFactory(videoFrameProcessorFactory)
+                .addListener(object : Transformer.Listener {
+                    override fun onCompleted(composition: Composition, exportResult: ExportResult) {
+                        if (finished) return
+                        finished = true
+                        handler.removeCallbacks(pollRunnable)
+                        onProgress(1f)
+                        if (cont.isActive) cont.resume(Unit)
+                    }
+
+                    override fun onError(
+                        composition: Composition,
+                        exportResult: ExportResult,
+                        exportException: ExportException
+                    ) {
+                        if (finished) return
+                        finished = true
+                        handler.removeCallbacks(pollRunnable)
+                        if (cont.isActive) {
+                            cont.resumeWithException(
+                                IllegalStateException(
+                                    exportException.localizedMessage ?: "Hardware video export failed",
+                                    exportException
+                                )
+                            )
+                        }
+                    }
+                })
+                .build()
+
+            cont.invokeOnCancellation {
+                finished = true
+                handler.removeCallbacks(pollRunnable)
+                handler.post {
+                    try {
+                        transformer?.cancel()
+                    } catch (_: Throwable) {
+                    }
+                }
+            }
+
+            transformer.start(composition, outputPath)
+            handler.postDelayed(pollRunnable, 120L)
+        }
+    }
+
+    private suspend fun saveMp4ToMediaStore(context: Context, sourceFile: File): String =
+        withContext(Dispatchers.IO) {
+            val stamp = SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(Date())
+            val fileName = "CaptionsAPP_$stamp.mp4"
+
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                val values = ContentValues().apply {
+                    put(MediaStore.Video.Media.DISPLAY_NAME, fileName)
+                    put(MediaStore.Video.Media.MIME_TYPE, "video/mp4")
+                    put(MediaStore.Video.Media.RELATIVE_PATH, "${Environment.DIRECTORY_MOVIES}/CaptionsAPP")
+                    put(MediaStore.Video.Media.IS_PENDING, 1)
+                }
+                val resolver = context.contentResolver
+                val collection = MediaStore.Video.Media.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY)
+                val itemUri = resolver.insert(collection, values)
+                    ?: throw IllegalStateException("Could not create Gallery entry for exported MP4")
+
+                try {
+                    resolver.openOutputStream(itemUri)?.use { out ->
+                        sourceFile.inputStream().use { input -> input.copyTo(out) }
+                    } ?: throw IllegalStateException("Could not open Gallery output stream")
+
+                    val doneValues = ContentValues().apply {
+                        put(MediaStore.Video.Media.IS_PENDING, 0)
+                    }
+                    resolver.update(itemUri, doneValues, null, null)
+                } catch (err: Throwable) {
+                    resolver.delete(itemUri, null, null)
+                    throw err
+                }
+                "Movies/CaptionsAPP/$fileName"
+            } else {
+                val outDir = File(context.getExternalFilesDir(Environment.DIRECTORY_MOVIES), "CaptionsAPP")
+                    .apply { mkdirs() }
+                val dest = File(outDir, fileName)
+                sourceFile.copyTo(dest, overwrite = true)
+                dest.absolutePath
+            }
+        }
+}
