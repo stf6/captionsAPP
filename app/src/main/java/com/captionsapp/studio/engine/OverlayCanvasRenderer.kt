@@ -93,7 +93,7 @@ object OverlayCanvasRenderer {
         }
 
         // 4. Styled Serif Captions (auto-positioned cleanly below Center Focus Point when enabled)
-        val words = active?.words ?: previewWordsFallback
+        val words = active?.entry?.words ?: previewWordsFallback
         val localTimeSec = (active?.localTimeMs ?: 500L) / 1000f
         if (words.isNotEmpty()) {
             drawCaptionWords(
@@ -277,7 +277,6 @@ object OverlayCanvasRenderer {
         val maxLineWidth = w * 0.86f
         val spaceWidth = paint.measureText(" ")
 
-        // Measure each word
         var longestWordWidth = 0f
         val measured = words.map { word ->
             val useItalic = style.isItalic || word.isItalic
@@ -301,7 +300,6 @@ object OverlayCanvasRenderer {
             1f
         }
 
-        // Wrap into lines
         val wrapMax = maxLineWidth / fitScale
         val lines = mutableListOf<WrappedLine>()
         var currentWords = mutableListOf<MeasuredWord>()
