@@ -151,8 +151,35 @@ data class VideoClip(
     val thumbnail: Bitmap? = null,
     val codecLabel: String = "",
     val diagnosticNote: String? = null,
-    val isNormalized: Boolean = false
+    val autoSkipNote: String? = null,
+    val introChecked: Boolean = false,
+    val normalizedSliceUri: Uri? = null,
+    val normalizedSliceStartMs: Long = -1L,
+    val normalizedSliceDurationMs: Long = -1L,
+    val normalizedSliceIncludesAudio: Boolean = false
 )
+
+fun hasMatchingNormalizedSlice(
+    clip: VideoClip,
+    trimStartMs: Long,
+    trimDurationMs: Long,
+    keepAudio: Boolean
+): Boolean {
+    return clip.normalizedSliceUri != null &&
+        clip.normalizedSliceStartMs == trimStartMs &&
+        clip.normalizedSliceDurationMs == trimDurationMs &&
+        clip.normalizedSliceIncludesAudio == keepAudio
+}
+
+fun hasMatchingNormalizedSlice(clip: VideoClip, state: EditorUiState): Boolean {
+    val trim = effectiveTrim(clip, state.globalTrimEnabled, state.globalTrimMs)
+    return hasMatchingNormalizedSlice(
+        clip = clip,
+        trimStartMs = trim.trimStartMs,
+        trimDurationMs = trim.trimDurationMs,
+        keepAudio = state.exportConfig.keepClipAudio
+    )
+}
 
 fun computeCoverBaseScales(clipWidth: Int, clipHeight: Int, targetAspectRatio: Float): Pair<Float, Float> {
     if (clipWidth <= 0 || clipHeight <= 0 || targetAspectRatio <= 0f) return 1f to 1f
@@ -183,6 +210,9 @@ data class TimelineEntry(
     val clipIndex: Int,
     val clip: VideoClip,
     val clipStartMs: Long,
+    val playbackUri: Uri,
+    val playbackStartMs: Long,
+    val isUsingNormalizedSlice: Boolean,
     val durationMs: Long,
     val startTimeMs: Long,
     val endTimeMs: Long,
@@ -372,6 +402,7 @@ fun buildTimeline(state: EditorUiState): TimelinePlan {
     }
 
     val entries = ArrayList<TimelineEntry>(totalEntries)
+    val keepAudio = state.exportConfig.keepClipAudio
     var cursor = 0L
 
     for (i in 0 until totalEntries) {
@@ -379,6 +410,9 @@ fun buildTimeline(state: EditorUiState): TimelinePlan {
         val clip = state.clips[clipIndex]
         val trim = effectiveTrim(clip, state.globalTrimEnabled, state.globalTrimMs)
         val seg = segments.getOrNull(i)
+        val useSlice = hasMatchingNormalizedSlice(clip, trim.trimStartMs, trim.trimDurationMs, keepAudio)
+        val resolvedUri = if (useSlice) clip.normalizedSliceUri!! else clip.uri
+        val resolvedStart = if (useSlice) 0L else trim.trimStartMs
 
         entries.add(
             TimelineEntry(
@@ -386,6 +420,9 @@ fun buildTimeline(state: EditorUiState): TimelinePlan {
                 clipIndex = clipIndex,
                 clip = clip,
                 clipStartMs = trim.trimStartMs,
+                playbackUri = resolvedUri,
+                playbackStartMs = resolvedStart,
+                isUsingNormalizedSlice = useSlice,
                 durationMs = trim.trimDurationMs,
                 startTimeMs = cursor,
                 endTimeMs = cursor + trim.trimDurationMs,

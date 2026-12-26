@@ -3,10 +3,12 @@ package com.captionsapp.studio.viewmodel
 import android.app.Application
 import android.content.Intent
 import android.graphics.Bitmap
+import android.graphics.Color
 import android.media.MediaExtractor
 import android.media.MediaFormat
 import android.media.MediaMetadataRetriever
 import android.net.Uri
+import android.os.Build
 import android.provider.OpenableColumns
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
@@ -30,6 +32,7 @@ import com.captionsapp.studio.model.VideoClip
 import com.captionsapp.studio.model.buildTimeline
 import com.captionsapp.studio.model.computeCoverBaseScales
 import com.captionsapp.studio.model.effectiveTrim
+import com.captionsapp.studio.model.hasMatchingNormalizedSlice
 import com.captionsapp.studio.model.parseCaptions
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -41,6 +44,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import java.io.File
 import java.util.UUID
 import kotlin.math.abs
 import kotlin.math.max
@@ -49,6 +53,13 @@ import kotlin.math.roundToLong
 import kotlin.random.Random
 
 class EditorViewModel(application: Application) : AndroidViewModel(application) {
+
+    private data class SliceCacheKey(
+        val sourceKey: String,
+        val startMs: Long,
+        val durationMs: Long,
+        val keepAudio: Boolean
+    )
 
     private val _uiState = MutableStateFlow(EditorUiState())
     val uiState: StateFlow<EditorUiState> = _uiState.asStateFlow()
@@ -62,10 +73,20 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
     private var exportJob: Job? = null
     private var bgOptimizerJob: Job? = null
     private var isPreviewPlaying: Boolean = false
-    private val failedBgSources = mutableSetOf<String>()
+    private val failedSliceKeys = mutableSetOf<SliceCacheKey>()
 
     init {
         preloadFocusEmoji(_uiState.value.focus.emoji)
+        clearStaleSliceCacheFiles()
+    }
+
+    private fun clearStaleSliceCacheFiles() {
+        viewModelScope.launch(Dispatchers.IO) {
+            try {
+                File(getApplication<Application>().cacheDir, "slices").listFiles()?.forEach { it.delete() }
+            } catch (_: Throwable) {
+            }
+        }
     }
 
     fun consumeSeekRequest() {
@@ -87,17 +108,17 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
         }
     }
 
-    // Called by PreviewPanel so the silent background clip optimizer yields hardware codecs during active playback
+    // Yields hardware codecs to ExoPlayer during live playback and resumes slicing when paused
     fun setPreviewPlaying(playing: Boolean) {
         isPreviewPlaying = playing
         if (playing) {
             pauseBackgroundOptimizer()
         } else {
-            maybeStartBackgroundOptimizer()
+            scheduleBackgroundOptimizer(debounceMs = 350L)
         }
     }
 
-    // ---------- Option A: Instant Multi-Clip Import (~0.15s/clip) + Silent Background Optimizer ----------
+    // ---------- Instant Multi-Clip Import (~0.15s/clip) + Dynamic Trim-Slice Background Optimizer ----------
     fun importVideos(uris: List<Uri>) {
         if (uris.isEmpty()) return
         if (_uiState.value.isImporting) return
@@ -122,7 +143,7 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
                         } catch (_: Throwable) {
                         }
 
-                        val clip = probeClipFast(uri, isNormalized = false)
+                        val clip = probeClipFast(uri)
                         if (clip != null) {
                             newClips.add(clip)
                         } else {
@@ -147,15 +168,15 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
                 )
             }
 
-            maybeStartBackgroundOptimizer()
+            scheduleBackgroundOptimizer(debounceMs = 300L)
         }
     }
 
     fun setAutoOptimizeClips(enabled: Boolean) {
         _uiState.update { it.copy(autoOptimizeClips = enabled) }
         if (enabled) {
-            failedBgSources.clear()
-            maybeStartBackgroundOptimizer()
+            failedSliceKeys.clear()
+            scheduleBackgroundOptimizer(debounceMs = 200L)
         } else {
             pauseBackgroundOptimizer()
             _uiState.update { it.copy(backgroundOptimizeStatus = "") }
@@ -167,101 +188,252 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
         bgOptimizerJob = null
     }
 
-    private fun maybeStartBackgroundOptimizer() {
+    private fun scheduleBackgroundOptimizer(debounceMs: Long = 500L) {
         val st = _uiState.value
         if (!st.autoOptimizeClips || isPreviewPlaying || st.isImporting ||
             st.normalizingClipId != null || st.exportState is ExportProgressState.Running
         ) {
             return
         }
-        if (bgOptimizerJob?.isActive == true) return
-
-        val pendingSources = st.clips
-            .filter { !it.isNormalized && it.sourceKey !in failedBgSources }
-            .distinctBy { it.sourceKey }
-        if (pendingSources.isEmpty()) {
-            _uiState.update { it.copy(backgroundOptimizeStatus = "") }
-            return
-        }
-
+        // Restart debounce so fast trim-slider drags don't spin up unnecessary slices mid-drag
+        bgOptimizerJob?.cancel()
         bgOptimizerJob = viewModelScope.launch {
-            // Brief 400ms settle delay after import/pause before touching MediaCodec
-            delay(400L)
-            while (true) {
-                val cur = _uiState.value
-                if (!cur.autoOptimizeClips || isPreviewPlaying || cur.isImporting ||
-                    cur.normalizingClipId != null || cur.exportState is ExportProgressState.Running
-                ) {
-                    _uiState.update { it.copy(backgroundOptimizeStatus = "") }
+            delay(debounceMs)
+            runBackgroundSliceLoop()
+        }
+    }
+
+    private fun sliceKeyFor(clip: VideoClip, state: EditorUiState): SliceCacheKey {
+        val trim = effectiveTrim(clip, state.globalTrimEnabled, state.globalTrimMs)
+        return SliceCacheKey(
+            sourceKey = clip.sourceKey,
+            startMs = trim.trimStartMs,
+            durationMs = trim.trimDurationMs,
+            keepAudio = state.exportConfig.keepClipAudio
+        )
+    }
+
+    // Background-only lightweight opening-frame pixel diff (runs on tiny 24x24 frames, ZERO import delay).
+    // Automatically detects and skips baked-in 0.15s-0.55s static thumbnail intros on clips starting near 0.00s.
+    private fun detectFrozenIntroSkipMs(uri: Uri, startMs: Long, usableDurMs: Long, targetDurMs: Long): Long {
+        if (startMs > 60L || usableDurMs < 850L) return startMs
+        val maxStart = max(0L, usableDurMs - targetDurMs)
+        if (maxStart < 150L) return startMs
+
+        val retriever = MediaMetadataRetriever()
+        val frames = mutableListOf<Pair<Long, Bitmap?>>()
+        return try {
+            retriever.setDataSource(getApplication(), uri)
+            val probeTimes = listOf(startMs, startMs + 150L, startMs + 300L, startMs + 480L)
+                .filter { it < usableDurMs - 200L }
+            for (tMs in probeTimes) {
+                frames.add(tMs to extractTinySample(retriever, tMs * 1000L))
+            }
+            val baseBmp = frames.firstOrNull()?.second ?: return startMs
+            var frozenUntilMs = startMs
+            for (i in 1 until frames.size) {
+                val (tMs, bmp) = frames[i]
+                if (bmp != null && frameMeanAbsDiff(baseBmp, bmp) < 3.2f) {
+                    frozenUntilMs = tMs
+                } else {
                     break
                 }
+            }
+            if (frozenUntilMs > startMs) {
+                (frozenUntilMs + 60L).coerceIn(startMs, maxStart)
+            } else {
+                startMs
+            }
+        } catch (_: Throwable) {
+            startMs
+        } finally {
+            frames.forEach { (_, bmp) -> bmp?.recycle() }
+            try {
+                retriever.release()
+            } catch (_: Throwable) {
+            }
+        }
+    }
 
-                val uniqueAll = cur.clips.distinctBy { it.sourceKey }
-                val nextClip = uniqueAll.firstOrNull { !it.isNormalized && it.sourceKey !in failedBgSources }
-                if (nextClip == null) {
-                    _uiState.update { it.copy(backgroundOptimizeStatus = "") }
-                    break
+    private fun extractTinySample(retriever: MediaMetadataRetriever, timeUs: Long): Bitmap? {
+        return try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O_MR1) {
+                retriever.getScaledFrameAtTime(timeUs, MediaMetadataRetriever.OPTION_CLOSEST, 24, 24)
+            } else {
+                retriever.getFrameAtTime(timeUs, MediaMetadataRetriever.OPTION_CLOSEST)?.let { bmp ->
+                    val scaled = Bitmap.createScaledBitmap(bmp, 24, 24, false)
+                    if (scaled !== bmp) bmp.recycle()
+                    scaled
                 }
+            }
+        } catch (_: Throwable) {
+            null
+        }
+    }
 
-                val doneCount = uniqueAll.count { it.isNormalized }
-                val totalCount = uniqueAll.size
-                _uiState.update {
-                    it.copy(backgroundOptimizeStatus = "Smoothing ${doneCount + 1}/$totalCount…")
+    private fun frameMeanAbsDiff(a: Bitmap, b: Bitmap): Float {
+        val w = min(a.width, b.width)
+        val h = min(a.height, b.height)
+        if (w <= 0 || h <= 0) return 999f
+        var diffSum = 0L
+        var count = 0
+        for (y in 0 until h) {
+            for (x in 0 until w) {
+                val pa = a.getPixel(x, y)
+                val pb = b.getPixel(x, y)
+                diffSum += abs(Color.red(pa) - Color.red(pb)) +
+                    abs(Color.green(pa) - Color.green(pb)) +
+                    abs(Color.blue(pa) - Color.blue(pb))
+                count += 3
+            }
+        }
+        return if (count == 0) 999f else diffSum.toFloat() / count.toFloat()
+    }
+
+    private suspend fun runBackgroundSliceLoop() {
+        while (true) {
+            val cur = _uiState.value
+            if (!cur.autoOptimizeClips || isPreviewPlaying || cur.isImporting ||
+                cur.normalizingClipId != null || cur.exportState is ExportProgressState.Running
+            ) {
+                _uiState.update { it.copy(backgroundOptimizeStatus = "") }
+                break
+            }
+
+            // Build list of unique active trim slices still needing smoothing
+            val keyedClips = cur.clips.map { it to sliceKeyFor(it, cur) }
+            val uniqueKeys = keyedClips.distinctBy { it.second }
+            val nextPair = uniqueKeys.firstOrNull { (clip, key) ->
+                !hasMatchingNormalizedSlice(clip, key.startMs, key.durationMs, key.keepAudio) &&
+                    key !in failedSliceKeys
+            }
+
+            if (nextPair == null) {
+                _uiState.update { it.copy(backgroundOptimizeStatus = "") }
+                break
+            }
+
+            val totalSlices = uniqueKeys.size
+            val doneSlices = uniqueKeys.count { (c, k) ->
+                hasMatchingNormalizedSlice(c, k.startMs, k.durationMs, k.keepAudio)
+            }
+            val (candidateClip, initialKey) = nextPair
+
+            _uiState.update {
+                it.copy(backgroundOptimizeStatus = "Slicing ${doneSlices + 1}/$totalSlices…")
+            }
+
+            // Step 1: Background frozen-intro auto-skip (only once per clip starting near 0.00s)
+            var activeKey = initialKey
+            if (!candidateClip.introChecked) {
+                val adjustedStart = withContext(Dispatchers.IO) {
+                    detectFrozenIntroSkipMs(
+                        uri = candidateClip.uri,
+                        startMs = initialKey.startMs,
+                        usableDurMs = candidateClip.durationMs,
+                        targetDurMs = initialKey.durationMs
+                    )
                 }
-
-                try {
-                    val cleanFile = VideoExporter.normalizeSingleClip(
-                        context = getApplication(),
-                        sourceUri = nextClip.uri,
-                        onProgress = { pct ->
-                            val p = (pct * 100).toInt()
-                            _uiState.update {
-                                it.copy(backgroundOptimizeStatus = "Smoothing ${doneCount + 1}/$totalCount ($p%)")
+                val skipped = adjustedStart > initialKey.startMs
+                _uiState.update { st ->
+                    st.copy(
+                        clips = st.clips.map { c ->
+                            if (c.sourceKey != candidateClip.sourceKey || c.introChecked) c
+                            else if (skipped && c.trimStartMs <= 60L) {
+                                val trim = effectiveTrim(c, st.globalTrimEnabled, st.globalTrimMs)
+                                val clamped = adjustedStart.coerceIn(0L, trim.maxStartMs)
+                                c.copy(
+                                    trimStartMs = clamped,
+                                    introChecked = true,
+                                    autoSkipNote = "Auto-skipped ${clamped}ms static intro"
+                                )
+                            } else {
+                                c.copy(introChecked = true)
                             }
                         }
                     )
-                    val cleanUri = Uri.fromFile(cleanFile)
-                    val cleanMeta = withContext(Dispatchers.IO) { probeClipFast(cleanUri, isNormalized = true) }
-                    if (cleanMeta != null) {
-                        applyNormalizedClipToSource(nextClip.sourceKey, cleanUri, cleanMeta)
-                    } else {
-                        failedBgSources.add(nextClip.sourceKey)
-                    }
-                } catch (e: CancellationException) {
-                    _uiState.update { it.copy(backgroundOptimizeStatus = "") }
-                    throw e
-                } catch (_: Throwable) {
-                    failedBgSources.add(nextClip.sourceKey)
                 }
+                if (skipped) {
+                    activeKey = initialKey.copy(startMs = adjustedStart)
+                }
+            }
+
+            // Step 2: Check if another clip already has a cached slice for activeKey
+            val existingSlice = _uiState.value.clips.firstOrNull {
+                it.sourceKey == activeKey.sourceKey &&
+                    hasMatchingNormalizedSlice(it, activeKey.startMs, activeKey.durationMs, activeKey.keepAudio)
+            }?.normalizedSliceUri
+
+            if (existingSlice != null) {
+                applyNormalizedSliceToKey(activeKey, existingSlice)
+                continue
+            }
+
+            // Step 3: Encode ONLY the active [startMs, startMs + durationMs] trim slice (~200ms)
+            try {
+                val sliceFile = VideoExporter.normalizeClipSlice(
+                    context = getApplication(),
+                    sourceUri = candidateClip.uri,
+                    sourceDurationMs = candidateClip.durationMs,
+                    startMs = activeKey.startMs,
+                    durationMs = activeKey.durationMs,
+                    keepAudio = activeKey.keepAudio,
+                    onProgress = { pct ->
+                        val p = (pct * 100).toInt()
+                        _uiState.update {
+                            it.copy(backgroundOptimizeStatus = "Slicing ${doneSlices + 1}/$totalSlices ($p%)")
+                        }
+                    }
+                )
+                applyNormalizedSliceToKey(activeKey, Uri.fromFile(sliceFile))
+            } catch (e: CancellationException) {
+                _uiState.update { it.copy(backgroundOptimizeStatus = "") }
+                throw e
+            } catch (_: Throwable) {
+                failedSliceKeys.add(activeKey)
             }
         }
     }
 
-    private fun applyNormalizedClipToSource(sourceKey: String, cleanUri: Uri, cleanMeta: VideoClip) {
+    private fun applyNormalizedSliceToKey(key: SliceCacheKey, sliceUri: Uri) {
+        val orphanedUris = mutableListOf<Uri>()
         _uiState.update { st ->
             val updated = st.clips.map { c ->
-                if (c.sourceKey != sourceKey) c
+                val cKey = sliceKeyFor(c, st)
+                if (cKey != key) c
                 else {
-                    val newDur = cleanMeta.durationMs
-                    val effDur = effectiveTrim(c.copy(durationMs = newDur), st.globalTrimEnabled, st.globalTrimMs).trimDurationMs
-                    val maxStart = max(0L, newDur - effDur)
+                    c.normalizedSliceUri?.let { old -> if (old != sliceUri) orphanedUris.add(old) }
                     c.copy(
-                        uri = cleanUri,
-                        durationMs = newDur,
-                        width = cleanMeta.width,
-                        height = cleanMeta.height,
-                        trimStartMs = c.trimStartMs.coerceIn(0L, maxStart),
-                        codecLabel = "30fps ✓",
-                        diagnosticNote = null,
-                        isNormalized = true
+                        normalizedSliceUri = sliceUri,
+                        normalizedSliceStartMs = key.startMs,
+                        normalizedSliceDurationMs = key.durationMs,
+                        normalizedSliceIncludesAudio = key.keepAudio,
+                        diagnosticNote = null
                     )
                 }
             }
+            val stillReferenced = updated.mapNotNull { it.normalizedSliceUri }.toSet()
+            orphanedUris.removeAll { it in stillReferenced }
             st.copy(clips = updated)
+        }
+        deleteSliceUrisAsync(orphanedUris)
+    }
+
+    private fun deleteSliceUrisAsync(uris: List<Uri>) {
+        if (uris.isEmpty()) return
+        viewModelScope.launch(Dispatchers.IO) {
+            uris.forEach { uri ->
+                try {
+                    if (uri.scheme == "file") {
+                        uri.path?.let { File(it).delete() }
+                    }
+                } catch (_: Throwable) {
+                }
+            }
         }
     }
 
-    // Manual 1-tap normalization for any specific clip
+    // Manual 1-tap trim-slice normalization for any specific clip
     fun normalizeClip(clipId: String) {
         val current = _uiState.value
         if (current.normalizingClipId != null) return
@@ -270,26 +442,48 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
         pauseBackgroundOptimizer()
 
         viewModelScope.launch {
-            _uiState.update { it.copy(normalizingClipId = clipId, normalizingProgress = 0.02f) }
+            _uiState.update { it.copy(normalizingClipId = clipId, normalizingProgress = 0.05f) }
             try {
-                val cleanFile = VideoExporter.normalizeSingleClip(
+                var key = sliceKeyFor(target, _uiState.value)
+                // Also check frozen intro if still near 0.00s
+                if (!target.introChecked && key.startMs <= 60L) {
+                    val adjustedStart = withContext(Dispatchers.IO) {
+                        detectFrozenIntroSkipMs(target.uri, key.startMs, target.durationMs, key.durationMs)
+                    }
+                    if (adjustedStart > key.startMs) {
+                        _uiState.update { st ->
+                            st.copy(
+                                clips = st.clips.map { c ->
+                                    if (c.id == target.id) c.copy(
+                                        trimStartMs = adjustedStart,
+                                        introChecked = true,
+                                        autoSkipNote = "Auto-skipped ${adjustedStart}ms static intro"
+                                    ) else c
+                                }
+                            )
+                        }
+                        key = key.copy(startMs = adjustedStart)
+                    }
+                }
+
+                val sliceFile = VideoExporter.normalizeClipSlice(
                     context = getApplication(),
                     sourceUri = target.uri,
+                    sourceDurationMs = target.durationMs,
+                    startMs = key.startMs,
+                    durationMs = key.durationMs,
+                    keepAudio = key.keepAudio,
                     onProgress = { pct ->
-                        _uiState.update { it.copy(normalizingProgress = pct.coerceIn(0.02f, 0.98f)) }
+                        _uiState.update { it.copy(normalizingProgress = pct.coerceIn(0.05f, 0.98f)) }
                     }
                 )
-                val cleanUri = Uri.fromFile(cleanFile)
-                val cleanMeta = withContext(Dispatchers.IO) { probeClipFast(cleanUri, isNormalized = true) }
-                    ?: throw IllegalStateException("Could not read normalized clip")
-
-                failedBgSources.remove(target.sourceKey)
-                applyNormalizedClipToSource(target.sourceKey, cleanUri, cleanMeta)
+                failedSliceKeys.remove(key)
+                applyNormalizedSliceToKey(key, Uri.fromFile(sliceFile))
                 _uiState.update {
                     it.copy(
                         normalizingClipId = null,
                         normalizingProgress = 0f,
-                        statusMessage = "Smoothed ${target.baseName} → clean 30fps H.264"
+                        statusMessage = "Smoothed ${target.displayName} slice (30fps H.264)"
                     )
                 }
             } catch (err: Throwable) {
@@ -297,11 +491,11 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
                     it.copy(
                         normalizingClipId = null,
                         normalizingProgress = 0f,
-                        statusMessage = "Could not normalize clip: ${err.localizedMessage ?: "error"}"
+                        statusMessage = "Could not smooth slice: ${err.localizedMessage ?: "error"}"
                     )
                 }
             } finally {
-                maybeStartBackgroundOptimizer()
+                scheduleBackgroundOptimizer(debounceMs = 300L)
             }
         }
     }
@@ -313,8 +507,7 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
         val diagnosticNote: String?
     )
 
-    // Ultra-fast (~15ms) sorted-PTS stream analysis with ZERO frame decoding:
-    // Sorts PTS values in display order BEFORE checking gaps so normal B-frame videos never get false warnings!
+    // Ultra-fast (~15ms) sorted-PTS stream analysis with ZERO frame decoding
     private fun analyzeClipStreamFast(
         uri: Uri,
         containerDurMs: Long,
@@ -355,7 +548,6 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
             if (videoTrackIdx >= 0) {
                 extractor.selectTrack(videoTrackIdx)
 
-                // Read first 24 frames and sort by display PTS (B-frame safe!)
                 val openingPts = mutableListOf<Long>()
                 repeat(24) {
                     val ts = extractor.sampleTime
@@ -374,14 +566,13 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
                     for (i in 0 until min(5, openingPts.lastIndex)) {
                         val gapMs = (openingPts[i + 1] - openingPts[i]) / 1000L
                         val nextMs = openingPts[i + 1] / 1000L
-                        if (gapMs > 120L && nextMs <= 1200L) {
+                        if (gapMs > 85L && nextMs <= 1200L) {
                             safeStartMs = max(safeStartMs, nextMs)
                             notes.add("Opening gap (${gapMs}ms)")
                         }
                     }
                 }
 
-                // Read tail frames and sort by display PTS before measuring real end & tail gaps!
                 extractor.seekTo(max(0L, (containerDurMs - 1400L) * 1000L), MediaExtractor.SEEK_TO_PREVIOUS_SYNC)
                 val tailPts = mutableListOf<Long>()
                 var steps = 0
@@ -404,7 +595,6 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
                             notes.add("Video ends ${diff}ms early (clamped)")
                         }
                     }
-                    // Check true display-order tail gap (immune to B-frame reordering!)
                     var maxRealTailGapMs = 0L
                     for (i in 0 until tailPts.lastIndex) {
                         val gapMs = (tailPts[i + 1] - tailPts[i]) / 1000L
@@ -432,7 +622,7 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
         )
     }
 
-    private fun probeClipFast(uri: Uri, isNormalized: Boolean): VideoClip? {
+    private fun probeClipFast(uri: Uri): VideoClip? {
         val appCtx = getApplication<Application>()
         val retriever = MediaMetadataRetriever()
         return try {
@@ -476,9 +666,11 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
                 panX = 0f,
                 panY = 0f,
                 thumbnail = thumb,
-                codecLabel = if (isNormalized) "30fps ✓" else info.codecLabel,
-                diagnosticNote = if (isNormalized) null else info.diagnosticNote,
-                isNormalized = isNormalized
+                codecLabel = info.codecLabel,
+                diagnosticNote = info.diagnosticNote,
+                autoSkipNote = null,
+                introChecked = info.safeStartMs > 60L,
+                normalizedSliceUri = null
             )
         } finally {
             try {
@@ -511,11 +703,13 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
     // ---------- Clip Ordering, Per-Clip Length, Trimming, Framing & Smart Duplication ----------
     fun setGlobalTrimEnabled(enabled: Boolean) {
         _uiState.update { it.copy(globalTrimEnabled = enabled) }
+        scheduleBackgroundOptimizer(debounceMs = 550L)
     }
 
     fun setGlobalTrimMs(ms: Long) {
         val clamped = ms.coerceIn(200L, 10_000L)
         _uiState.update { it.copy(globalTrimMs = clamped) }
+        scheduleBackgroundOptimizer(debounceMs = 600L)
     }
 
     fun setLoopClipsToCaptions(loop: Boolean) {
@@ -535,6 +729,7 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
             }
             st.copy(clips = updated, statusMessage = "Reset all clips to ${"%.1f".format(st.globalTrimMs / 1000f)}s")
         }
+        scheduleBackgroundOptimizer(debounceMs = 500L)
     }
 
     fun updateClipTrimStart(clipId: String, newStartMs: Long, jumpPreview: Boolean = true) {
@@ -544,7 +739,10 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
                 if (clip.id != clipId) clip
                 else {
                     val trim = effectiveTrim(clip, st.globalTrimEnabled, st.globalTrimMs)
-                    clip.copy(trimStartMs = newStartMs.coerceIn(0L, trim.maxStartMs))
+                    clip.copy(
+                        trimStartMs = newStartMs.coerceIn(0L, trim.maxStartMs),
+                        introChecked = true
+                    )
                 }
             }
             val next = st.copy(clips = updated)
@@ -556,6 +754,7 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
             next
         }
         targetGlobalMs?.let { _seekRequestMs.value = it }
+        scheduleBackgroundOptimizer(debounceMs = 550L)
     }
 
     fun updateClipCustomDuration(clipId: String, newDurationMs: Long) {
@@ -574,6 +773,7 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
             }
             st.copy(clips = updated)
         }
+        scheduleBackgroundOptimizer(debounceMs = 550L)
     }
 
     fun clearClipCustomDuration(clipId: String) {
@@ -592,6 +792,7 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
             }
             st.copy(clips = updated)
         }
+        scheduleBackgroundOptimizer(debounceMs = 550L)
     }
 
     fun updateClipFraming(clipId: String, zoom: Float, panX: Float, panY: Float) {
@@ -644,14 +845,23 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     fun removeClip(clipId: String) {
+        var orphan: Uri? = null
         _uiState.update { st ->
-            st.copy(clips = st.clips.filterNot { it.id == clipId })
+            val removed = st.clips.firstOrNull { it.id == clipId }
+            val remaining = st.clips.filterNot { it.id == clipId }
+            val oldUri = removed?.normalizedSliceUri
+            if (oldUri != null && remaining.none { it.normalizedSliceUri == oldUri }) {
+                orphan = oldUri
+            }
+            st.copy(clips = remaining)
         }
+        orphan?.let { deleteSliceUrisAsync(listOf(it)) }
     }
 
     fun clearAllClips() {
         pauseBackgroundOptimizer()
-        failedBgSources.clear()
+        failedSliceKeys.clear()
+        val toDelete = _uiState.value.clips.mapNotNull { it.normalizedSliceUri }.distinct()
         _uiState.update {
             it.copy(
                 clips = emptyList(),
@@ -659,6 +869,7 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
                 statusMessage = "Cleared all clips"
             )
         }
+        deleteSliceUrisAsync(toDelete)
     }
 
     fun jumpToClipIndex(clipIndex: Int) {
@@ -708,6 +919,19 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
         return bestPos.coerceIn(0L, trim.maxStartMs)
     }
 
+    private fun makeDuplicateCopy(orig: VideoClip, copyNum: Int, nextStartMs: Long): VideoClip {
+        val sameSlice = nextStartMs == orig.normalizedSliceStartMs
+        return orig.copy(
+            id = UUID.randomUUID().toString(),
+            displayName = "${orig.baseName} #$copyNum",
+            trimStartMs = nextStartMs,
+            introChecked = orig.introChecked || nextStartMs > 60L,
+            normalizedSliceUri = if (sameSlice) orig.normalizedSliceUri else null,
+            normalizedSliceStartMs = if (sameSlice) orig.normalizedSliceStartMs else -1L,
+            normalizedSliceDurationMs = if (sameSlice) orig.normalizedSliceDurationMs else -1L
+        )
+    }
+
     fun duplicateClip(index: Int, count: Int = 1) {
         var jumpMs: Long? = null
         _uiState.update { st ->
@@ -719,11 +943,7 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
             repeat(count) {
                 val nextStart = computeSmartNextTrimStart(anchor, pool, st)
                 val copyNum = pool.count { it.sourceKey == orig.sourceKey } + 1
-                val copy = orig.copy(
-                    id = UUID.randomUUID().toString(),
-                    displayName = "${orig.baseName} #$copyNum",
-                    trimStartMs = nextStart
-                )
+                val copy = makeDuplicateCopy(orig, copyNum, nextStart)
                 copies.add(copy)
                 pool.add(copy)
                 anchor = copy
@@ -742,6 +962,7 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
             nextState
         }
         jumpMs?.let { _seekRequestMs.value = it }
+        scheduleBackgroundOptimizer(debounceMs = 450L)
     }
 
     fun duplicateAllClips() {
@@ -752,11 +973,7 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
             st.clips.forEach { orig ->
                 val nextStart = computeSmartNextTrimStart(orig, pool, st)
                 val copyNum = pool.count { it.sourceKey == orig.sourceKey } + 1
-                val copy = orig.copy(
-                    id = UUID.randomUUID().toString(),
-                    displayName = "${orig.baseName} #$copyNum",
-                    trimStartMs = nextStart
-                )
+                val copy = makeDuplicateCopy(orig, copyNum, nextStart)
                 added.add(copy)
                 pool.add(copy)
             }
@@ -765,6 +982,7 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
                 statusMessage = "Duplicated all → ${st.clips.size + added.size} clips"
             )
         }
+        scheduleBackgroundOptimizer(debounceMs = 450L)
     }
 
     fun fillClipsToMatchCaptions() {
@@ -782,11 +1000,7 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
                 val orig = base[i % base.size]
                 val nextStart = computeSmartNextTrimStart(orig, pool, st)
                 val copyNum = pool.count { it.sourceKey == orig.sourceKey } + 1
-                val copy = orig.copy(
-                    id = UUID.randomUUID().toString(),
-                    displayName = "${orig.baseName} #$copyNum",
-                    trimStartMs = nextStart
-                )
+                val copy = makeDuplicateCopy(orig, copyNum, nextStart)
                 added.add(copy)
                 pool.add(copy)
             }
@@ -795,6 +1009,7 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
                 statusMessage = "Expanded to ${st.clips.size + added.size} editable clips"
             )
         }
+        scheduleBackgroundOptimizer(debounceMs = 450L)
     }
 
     fun spreadDuplicateTrims() {
@@ -816,10 +1031,14 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
                 }
             }
             st.copy(
-                clips = st.clips.map { it.copy(trimStartMs = newStarts[it.id] ?: it.trimStartMs) },
+                clips = st.clips.map { c ->
+                    val nextStart = newStarts[c.id] ?: c.trimStartMs
+                    c.copy(trimStartMs = nextStart, introChecked = c.introChecked || nextStart > 60L)
+                },
                 statusMessage = "Spread trim windows evenly across all clips"
             )
         }
+        scheduleBackgroundOptimizer(debounceMs = 450L)
     }
 
     fun shuffleClipsNoAdjacent() {
@@ -1019,7 +1238,7 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
         _uiState.update { it.copy(focus = it.focus.copy(glowColorArgb = colorArgb)) }
     }
 
-    // ---------- Phase 2A: 60fps GPU Hypno Overlays ----------
+    // ---------- 60fps GPU Hypno Overlays ----------
     fun setHypnoType(type: HypnoOverlayType) {
         _uiState.update { it.copy(hypno = it.hypno.copy(type = type)) }
     }
@@ -1048,7 +1267,7 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
         _uiState.update { it.copy(hypno = it.hypno.copy(reverse = reverse)) }
     }
 
-    // ---------- Phase 2B: Meditative & Binaural Audio Studio ----------
+    // ---------- Meditative & Binaural Audio Studio ----------
     fun setAmbientPreset(preset: AmbientPreset) {
         _uiState.update { st ->
             st.copy(
@@ -1141,6 +1360,7 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
 
     fun setKeepClipAudio(keep: Boolean) {
         _uiState.update { it.copy(exportConfig = it.exportConfig.copy(keepClipAudio = keep)) }
+        scheduleBackgroundOptimizer(debounceMs = 450L)
     }
 
     fun startExport() {
@@ -1189,7 +1409,7 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
                     )
                 }
             } finally {
-                maybeStartBackgroundOptimizer()
+                scheduleBackgroundOptimizer(debounceMs = 400L)
             }
         }
     }

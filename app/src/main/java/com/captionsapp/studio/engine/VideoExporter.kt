@@ -52,6 +52,8 @@ import java.util.Date
 import java.util.Locale
 import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
+import kotlin.math.max
+import kotlin.math.min
 
 @OptIn(UnstableApi::class)
 object VideoExporter {
@@ -86,19 +88,41 @@ object VideoExporter {
         override fun getMatrix(presentationTimeUs: Long): Matrix = matrix
     }
 
-    // Hardware-normalizes a single clip to clean constant-30fps H.264 with 0.5s keyframes.
-    suspend fun normalizeSingleClip(
+    // Dynamic trim-slice hardware normalizer:
+    // Re-encodes ONLY the active [startMs, startMs + durationMs] window (~150-300ms per 1s clip)
+    // to clean constant-30fps SDR H.264 starting on an I-frame at 0.00s. Strips audio when muted
+    // so audio-priming offsets can never stall frame 0.
+    suspend fun normalizeClipSlice(
         context: Context,
         sourceUri: Uri,
+        sourceDurationMs: Long,
+        startMs: Long,
+        durationMs: Long,
+        keepAudio: Boolean,
         onProgress: (Float) -> Unit
     ): File {
-        val normDir = File(context.cacheDir, "normalized").apply { mkdirs() }
-        val outFile = File(normDir, "norm_${System.currentTimeMillis()}_${(Math.random() * 10000).toInt()}.mp4")
+        val sliceDir = File(context.cacheDir, "slices").apply { mkdirs() }
+        val outFile = File(sliceDir, "slice_${System.currentTimeMillis()}_${(Math.random() * 10000).toInt()}.mp4")
         if (outFile.exists()) outFile.delete()
 
-        val mediaItem = MediaItem.fromUri(sourceUri)
+        val safeStart = startMs.coerceIn(0L, max(0L, sourceDurationMs - 200L))
+        // Add a tiny 40ms safety tail when room exists so frame rounding at 30fps never comes up 1 frame short
+        val paddedEnd = min(sourceDurationMs, safeStart + durationMs + 40L)
+        val safeEnd = max(safeStart + 200L, paddedEnd).coerceAtMost(sourceDurationMs)
+
+        val mediaItem = MediaItem.Builder()
+            .setUri(sourceUri)
+            .setClippingConfiguration(
+                MediaItem.ClippingConfiguration.Builder()
+                    .setStartPositionMs(safeStart)
+                    .setEndPositionMs(safeEnd)
+                    .build()
+            )
+            .build()
+
         val frameNormalizer = FrameDropEffect.createDefaultFrameDropEffect(30f)
         val edited = EditedMediaItem.Builder(mediaItem)
+            .setRemoveAudio(!keepAudio)
             .setEffects(Effects(emptyList(), listOf<Effect>(frameNormalizer)))
             .build()
 
@@ -133,7 +157,6 @@ object VideoExporter {
             null
         }
 
-        // Prepare meditative synth WAV or custom ambient audio track if enabled
         var tempAmbientWav: File? = null
         val ambientSequence: EditedMediaItemSequence? = when (state.ambient.preset) {
             AmbientPreset.NONE -> null
@@ -225,7 +248,7 @@ object VideoExporter {
                     transitionType = state.transitionType,
                     transitionDurationMs = state.transitionDurationMs,
                     globalTimeMs = timeMs,
-                    hypnoForPreview = null // Rendered directly on GPU by HypnoGlEffect below!
+                    hypnoForPreview = null
                 )
 
                 return buffers[bufIdx]
@@ -236,12 +259,12 @@ object VideoExporter {
 
         val editedItems = plan.entries.map { entry ->
             val clipping = MediaItem.ClippingConfiguration.Builder()
-                .setStartPositionMs(entry.clipStartMs)
-                .setEndPositionMs(entry.clipStartMs + entry.durationMs)
+                .setStartPositionMs(entry.playbackStartMs)
+                .setEndPositionMs(entry.playbackStartMs + entry.durationMs)
                 .build()
 
             val mediaItem = MediaItem.Builder()
-                .setUri(entry.clip.uri)
+                .setUri(entry.playbackUri)
                 .setClippingConfiguration(clipping)
                 .build()
 
@@ -267,7 +290,6 @@ object VideoExporter {
             if (ambientSequence != null) add(ambientSequence)
         }
 
-        // Order: GPU Hypno GLSL Shader -> Captions/Focus/Transitions BitmapOverlay
         val compositionVideoEffects = buildList<Effect> {
             if (state.hypno.type != HypnoOverlayType.NONE && state.hypno.opacity > 0.5f) {
                 add(HypnoGlEffect(state.hypno))
@@ -333,7 +355,7 @@ object VideoExporter {
                     if (state == Transformer.PROGRESS_STATE_AVAILABLE) {
                         onProgress((progressHolder.progress / 100f).coerceIn(0f, 1f))
                     }
-                    handler.postDelayed(this, 120L)
+                    handler.postDelayed(this, 100L)
                 }
             }
 
@@ -392,7 +414,7 @@ object VideoExporter {
             }
 
             transformer.start(composition, outputPath)
-            handler.postDelayed(pollRunnable, 120L)
+            handler.postDelayed(pollRunnable, 100L)
         }
     }
 
