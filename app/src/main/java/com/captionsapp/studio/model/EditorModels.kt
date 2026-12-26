@@ -133,6 +133,172 @@ val BUILTIN_FONTS: List<FontOption> = listOf(
     FontOption("system_sans", "Clean Sans", isSerif = false)
 )
 
+data class StylePreset(
+    val id: String,
+    val name: String,
+    val isBuiltIn: Boolean = false,
+    val accentColorArgb: Int = COLOR_PINK_ARGB,
+    val splitMode: SplitMode = SplitMode.ONE,
+    val textCase: TextCaseMode = TextCaseMode.AS_IS,
+    val style: CaptionStyle = CaptionStyle(),
+    val focus: FocusPointConfig = FocusPointConfig(),
+    val hypno: HypnoOverlayConfig = HypnoOverlayConfig(),
+    val transitionType: TransitionType = TransitionType.NONE,
+    val transitionDurationMs: Long = 180L,
+    val ambientPreset: AmbientPreset = AmbientPreset.NONE,
+    val ambientVolume: Float = 45f,
+    val ambientFadeEdges: Boolean = true
+)
+
+val BUILTIN_PRESETS: List<StylePreset> = listOf(
+    StylePreset(
+        id = "builtin_pink_hypno",
+        name = "Pink Hypno",
+        isBuiltIn = true,
+        accentColorArgb = COLOR_PINK_ARGB,
+        splitMode = SplitMode.ONE,
+        textCase = TextCaseMode.LOWER,
+        style = CaptionStyle(
+            fontId = "libre_baskerville",
+            isBold = false,
+            isItalic = false,
+            fontSizePx = 128f,
+            posYPercent = 50f,
+            shadowStrength = 40f,
+            letterSpacingEm = -0.01f,
+            popAnim = true,
+            dimBackground = false
+        ),
+        focus = FocusPointConfig(
+            enabled = true,
+            mode = FocusMode.EMOJI,
+            emoji = "\uD83C\uDF00",
+            sizePx = 132f,
+            captionGapPx = 54f,
+            pulse = true,
+            glow = true,
+            glowColorArgb = COLOR_PINK_ARGB
+        ),
+        hypno = HypnoOverlayConfig(
+            type = HypnoOverlayType.SPIRAL,
+            blendMode = HypnoBlendMode.SCREEN,
+            opacity = 28f,
+            speed = 1.0f,
+            density = 6,
+            colorArgb = COLOR_PINK_ARGB,
+            reverse = false
+        ),
+        transitionType = TransitionType.PINK_FLASH,
+        transitionDurationMs = 160L,
+        ambientPreset = AmbientPreset.PAD_432,
+        ambientVolume = 45f,
+        ambientFadeEdges = true
+    ),
+    StylePreset(
+        id = "builtin_minimal_white",
+        name = "Clean White",
+        isBuiltIn = true,
+        accentColorArgb = COLOR_WHITE_ARGB,
+        splitMode = SplitMode.ONE,
+        textCase = TextCaseMode.AS_IS,
+        style = CaptionStyle(
+            fontId = "dm_serif",
+            isBold = false,
+            isItalic = false,
+            fontSizePx = 132f,
+            posYPercent = 50f,
+            shadowStrength = 45f,
+            letterSpacingEm = -0.01f,
+            popAnim = false,
+            dimBackground = false
+        ),
+        focus = FocusPointConfig(enabled = false),
+        hypno = HypnoOverlayConfig(type = HypnoOverlayType.NONE),
+        transitionType = TransitionType.NONE,
+        transitionDurationMs = 180L,
+        ambientPreset = AmbientPreset.NONE,
+        ambientVolume = 40f,
+        ambientFadeEdges = true
+    ),
+    StylePreset(
+        id = "builtin_velvet_aura",
+        name = "Velvet Aura",
+        isBuiltIn = true,
+        accentColorArgb = 0xFFFF9EE5.toInt(),
+        splitMode = SplitMode.TWO,
+        textCase = TextCaseMode.LOWER,
+        style = CaptionStyle(
+            fontId = "playfair",
+            isBold = false,
+            isItalic = true,
+            fontSizePx = 122f,
+            posYPercent = 50f,
+            shadowStrength = 45f,
+            letterSpacingEm = 0.01f,
+            popAnim = true,
+            dimBackground = true
+        ),
+        focus = FocusPointConfig(
+            enabled = true,
+            mode = FocusMode.EMOJI,
+            emoji = "\u2728",
+            sizePx = 126f,
+            captionGapPx = 56f,
+            pulse = true,
+            glow = true,
+            glowColorArgb = 0xFFB98BFF.toInt()
+        ),
+        hypno = HypnoOverlayConfig(
+            type = HypnoOverlayType.AURA,
+            blendMode = HypnoBlendMode.SCREEN,
+            opacity = 38f,
+            speed = 0.8f,
+            density = 6,
+            colorArgb = 0xFFB98BFF.toInt(),
+            reverse = false
+        ),
+        transitionType = TransitionType.DIP_BLACK,
+        transitionDurationMs = 200L,
+        ambientPreset = AmbientPreset.THETA_6HZ,
+        ambientVolume = 50f,
+        ambientFadeEdges = true
+    ),
+    StylePreset(
+        id = "builtin_golden_cinema",
+        name = "Golden Cinema",
+        isBuiltIn = true,
+        accentColorArgb = 0xFFFFE066.toInt(),
+        splitMode = SplitMode.TWO,
+        textCase = TextCaseMode.AS_IS,
+        style = CaptionStyle(
+            fontId = "cormorant",
+            isBold = true,
+            isItalic = false,
+            fontSizePx = 136f,
+            posYPercent = 52f,
+            shadowStrength = 55f,
+            letterSpacingEm = 0.02f,
+            popAnim = false,
+            dimBackground = true
+        ),
+        focus = FocusPointConfig(enabled = false),
+        hypno = HypnoOverlayConfig(
+            type = HypnoOverlayType.RINGS,
+            blendMode = HypnoBlendMode.SOFT_LIGHT,
+            opacity = 24f,
+            speed = 0.7f,
+            density = 5,
+            colorArgb = 0xFFFFE066.toInt(),
+            reverse = false
+        ),
+        transitionType = TransitionType.WHITE_FLASH,
+        transitionDurationMs = 150L,
+        ambientPreset = AmbientPreset.CRYSTAL_BOWLS,
+        ambientVolume = 45f,
+        ambientFadeEdges = true
+    )
+)
+
 data class VideoClip(
     val id: String,
     val sourceKey: String,
@@ -277,6 +443,8 @@ data class EditorUiState(
     val ambient: AmbientAudioConfig = AmbientAudioConfig(),
     val ambientPreviewUri: Uri? = null,
     val isAuditioningAudio: Boolean = false,
+    val presets: List<StylePreset> = BUILTIN_PRESETS,
+    val activePresetId: String? = null,
     val availableFonts: List<FontOption> = BUILTIN_FONTS,
     val exportConfig: ExportConfig = ExportConfig(),
     val exportState: ExportProgressState = ExportProgressState.Idle,

@@ -15,9 +15,11 @@ import androidx.lifecycle.viewModelScope
 import com.captionsapp.studio.engine.AmbientAudioSynth
 import com.captionsapp.studio.engine.EmojiCache
 import com.captionsapp.studio.engine.FontManager
+import com.captionsapp.studio.engine.PresetStorage
 import com.captionsapp.studio.engine.VideoExporter
 import com.captionsapp.studio.model.AmbientPreset
 import com.captionsapp.studio.model.AspectRatioOption
+import com.captionsapp.studio.model.BUILTIN_PRESETS
 import com.captionsapp.studio.model.COLOR_WHITE_ARGB
 import com.captionsapp.studio.model.EditorUiState
 import com.captionsapp.studio.model.ExportProgressState
@@ -26,6 +28,7 @@ import com.captionsapp.studio.model.HypnoBlendMode
 import com.captionsapp.studio.model.HypnoOverlayType
 import com.captionsapp.studio.model.PaintMode
 import com.captionsapp.studio.model.SplitMode
+import com.captionsapp.studio.model.StylePreset
 import com.captionsapp.studio.model.TextCaseMode
 import com.captionsapp.studio.model.TransitionType
 import com.captionsapp.studio.model.VideoClip
@@ -78,6 +81,16 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
     init {
         preloadFocusEmoji(_uiState.value.focus.emoji)
         clearStaleSliceCacheFiles()
+        loadSavedPresets()
+    }
+
+    private fun loadSavedPresets() {
+        viewModelScope.launch(Dispatchers.IO) {
+            val custom = PresetStorage.loadCustomPresets(getApplication())
+            if (custom.isNotEmpty()) {
+                _uiState.update { it.copy(presets = BUILTIN_PRESETS + custom) }
+            }
+        }
     }
 
     private fun clearStaleSliceCacheFiles() {
@@ -105,6 +118,115 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
         viewModelScope.launch {
             val bmp = EmojiCache.loadIosEmojiBitmap(getApplication(), emoji)
             _focusEmojiBitmap.value = bmp
+        }
+    }
+
+    // ---------- Phase 3A: 1-Tap Built-in & Custom Style Presets ----------
+    fun applyPreset(preset: StylePreset) {
+        val targetAmbient = if (preset.ambientPreset == AmbientPreset.CUSTOM && _uiState.value.ambient.customUri == null) {
+            AmbientPreset.NONE
+        } else {
+            preset.ambientPreset
+        }
+
+        _uiState.update { st ->
+            val resolvedFontId = if (st.availableFonts.any { it.id == preset.style.fontId }) {
+                preset.style.fontId
+            } else {
+                st.availableFonts.firstOrNull()?.id ?: "libre_baskerville"
+            }
+
+            st.copy(
+                activePresetId = preset.id,
+                accentColorArgb = preset.accentColorArgb,
+                brushColorArgb = preset.accentColorArgb,
+                splitMode = preset.splitMode,
+                textCase = preset.textCase,
+                style = preset.style.copy(fontId = resolvedFontId),
+                focus = preset.focus,
+                hypno = preset.hypno,
+                transitionType = preset.transitionType,
+                transitionDurationMs = preset.transitionDurationMs,
+                ambient = st.ambient.copy(
+                    preset = targetAmbient,
+                    volume = preset.ambientVolume,
+                    fadeEdges = preset.ambientFadeEdges
+                ),
+                isAuditioningAudio = if (targetAmbient == AmbientPreset.NONE) false else st.isAuditioningAudio,
+                ambientPreviewUri = when (targetAmbient) {
+                    AmbientPreset.NONE -> null
+                    AmbientPreset.CUSTOM -> st.ambient.customUri
+                    else -> st.ambientPreviewUri
+                },
+                statusMessage = "Applied preset: ${preset.name}"
+            )
+        }
+
+        if (preset.focus.enabled && preset.focus.mode == FocusMode.EMOJI) {
+            preloadFocusEmoji(preset.focus.emoji)
+        }
+
+        if (targetAmbient != AmbientPreset.NONE && targetAmbient != AmbientPreset.CUSTOM) {
+            viewModelScope.launch {
+                val wav = AmbientAudioSynth.getOrGeneratePreviewLoopWav(getApplication(), targetAmbient)
+                if (wav != null && _uiState.value.ambient.preset == targetAmbient) {
+                    _uiState.update { it.copy(ambientPreviewUri = Uri.fromFile(wav)) }
+                }
+            }
+        }
+    }
+
+    fun saveCurrentAsPreset(rawName: String) {
+        val cleanName = rawName.trim().take(28)
+        if (cleanName.isEmpty()) {
+            postStatus("Enter a name for your preset.")
+            return
+        }
+        val st = _uiState.value
+        val existingCustom = st.presets.filter { !it.isBuiltIn }
+        val newPreset = StylePreset(
+            id = "custom_${System.currentTimeMillis()}",
+            name = cleanName,
+            isBuiltIn = false,
+            accentColorArgb = st.accentColorArgb,
+            splitMode = st.splitMode,
+            textCase = st.textCase,
+            style = st.style,
+            focus = st.focus,
+            hypno = st.hypno,
+            transitionType = st.transitionType,
+            transitionDurationMs = st.transitionDurationMs,
+            ambientPreset = if (st.ambient.preset == AmbientPreset.CUSTOM) AmbientPreset.NONE else st.ambient.preset,
+            ambientVolume = st.ambient.volume,
+            ambientFadeEdges = st.ambient.fadeEdges
+        )
+
+        val updatedCustom = existingCustom.filterNot { it.name.equals(cleanName, ignoreCase = true) } + newPreset
+        _uiState.update {
+            it.copy(
+                presets = BUILTIN_PRESETS + updatedCustom,
+                activePresetId = newPreset.id,
+                statusMessage = "Saved preset: $cleanName"
+            )
+        }
+        viewModelScope.launch(Dispatchers.IO) {
+            PresetStorage.saveCustomPresets(getApplication(), updatedCustom)
+        }
+    }
+
+    fun deleteCustomPreset(presetId: String) {
+        val st = _uiState.value
+        val target = st.presets.firstOrNull { it.id == presetId && !it.isBuiltIn } ?: return
+        val remainingCustom = st.presets.filter { !it.isBuiltIn && it.id != presetId }
+        _uiState.update {
+            it.copy(
+                presets = BUILTIN_PRESETS + remainingCustom,
+                activePresetId = if (it.activePresetId == presetId) null else it.activePresetId,
+                statusMessage = "Deleted preset: ${target.name}"
+            )
+        }
+        viewModelScope.launch(Dispatchers.IO) {
+            PresetStorage.saveCustomPresets(getApplication(), remainingCustom)
         }
     }
 
@@ -195,7 +317,6 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
         ) {
             return
         }
-        // Restart debounce so fast trim-slider drags don't spin up unnecessary slices mid-drag
         bgOptimizerJob?.cancel()
         bgOptimizerJob = viewModelScope.launch {
             delay(debounceMs)
@@ -213,8 +334,6 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
         )
     }
 
-    // Background-only lightweight opening-frame pixel diff (runs on tiny 24x24 frames, ZERO import delay).
-    // Automatically detects and skips baked-in 0.15s-0.55s static thumbnail intros on clips starting near 0.00s.
     private fun detectFrozenIntroSkipMs(uri: Uri, startMs: Long, usableDurMs: Long, targetDurMs: Long): Long {
         if (startMs > 60L || usableDurMs < 850L) return startMs
         val maxStart = max(0L, usableDurMs - targetDurMs)
@@ -300,7 +419,6 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
                 break
             }
 
-            // Build list of unique active trim slices still needing smoothing
             val keyedClips = cur.clips.map { it to sliceKeyFor(it, cur) }
             val uniqueKeys = keyedClips.distinctBy { it.second }
             val nextPair = uniqueKeys.firstOrNull { (clip, key) ->
@@ -323,7 +441,6 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
                 it.copy(backgroundOptimizeStatus = "Slicing ${doneSlices + 1}/$totalSlices…")
             }
 
-            // Step 1: Background frozen-intro auto-skip (only once per clip starting near 0.00s)
             var activeKey = initialKey
             if (!candidateClip.introChecked) {
                 val adjustedStart = withContext(Dispatchers.IO) {
@@ -358,7 +475,6 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
                 }
             }
 
-            // Step 2: Check if another clip already has a cached slice for activeKey
             val existingSlice = _uiState.value.clips.firstOrNull {
                 it.sourceKey == activeKey.sourceKey &&
                     hasMatchingNormalizedSlice(it, activeKey.startMs, activeKey.durationMs, activeKey.keepAudio)
@@ -369,7 +485,6 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
                 continue
             }
 
-            // Step 3: Encode ONLY the active [startMs, startMs + durationMs] trim slice (~200ms)
             try {
                 val sliceFile = VideoExporter.normalizeClipSlice(
                     context = getApplication(),
@@ -433,7 +548,6 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
         }
     }
 
-    // Manual 1-tap trim-slice normalization for any specific clip
     fun normalizeClip(clipId: String) {
         val current = _uiState.value
         if (current.normalizingClipId != null) return
@@ -445,7 +559,6 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
             _uiState.update { it.copy(normalizingClipId = clipId, normalizingProgress = 0.05f) }
             try {
                 var key = sliceKeyFor(target, _uiState.value)
-                // Also check frozen intro if still near 0.00s
                 if (!target.introChecked && key.startMs <= 60L) {
                     val adjustedStart = withContext(Dispatchers.IO) {
                         detectFrozenIntroSkipMs(target.uri, key.startMs, target.durationMs, key.durationMs)
@@ -507,7 +620,6 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
         val diagnosticNote: String?
     )
 
-    // Ultra-fast (~15ms) sorted-PTS stream analysis with ZERO frame decoding
     private fun analyzeClipStreamFast(
         uri: Uri,
         containerDurMs: Long,
@@ -1064,11 +1176,11 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     fun setTransitionType(type: TransitionType) {
-        _uiState.update { it.copy(transitionType = type) }
+        _uiState.update { it.copy(transitionType = type, activePresetId = null) }
     }
 
     fun setTransitionDurationMs(ms: Long) {
-        _uiState.update { it.copy(transitionDurationMs = ms.coerceIn(60L, 600L)) }
+        _uiState.update { it.copy(transitionDurationMs = ms.coerceIn(60L, 600L), activePresetId = null) }
     }
 
     fun setCaptionText(text: String) {
@@ -1076,11 +1188,11 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     fun setSplitMode(mode: SplitMode) {
-        _uiState.update { it.copy(splitMode = mode) }
+        _uiState.update { it.copy(splitMode = mode, activePresetId = null) }
     }
 
     fun setTextCase(mode: TextCaseMode) {
-        _uiState.update { it.copy(textCase = mode) }
+        _uiState.update { it.copy(textCase = mode, activePresetId = null) }
     }
 
     fun setPaintMode(mode: PaintMode) {
@@ -1092,7 +1204,8 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
             st.copy(
                 brushColorArgb = colorArgb,
                 accentColorArgb = if (colorArgb != COLOR_WHITE_ARGB) colorArgb else st.accentColorArgb,
-                paintMode = PaintMode.BRUSH
+                paintMode = PaintMode.BRUSH,
+                activePresetId = null
             )
         }
     }
@@ -1134,39 +1247,39 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
 
     // ---------- Typography & Custom Font Import ----------
     fun setFontId(fontId: String) {
-        _uiState.update { it.copy(style = it.style.copy(fontId = fontId)) }
+        _uiState.update { it.copy(style = it.style.copy(fontId = fontId), activePresetId = null) }
     }
 
     fun setBold(bold: Boolean) {
-        _uiState.update { it.copy(style = it.style.copy(isBold = bold)) }
+        _uiState.update { it.copy(style = it.style.copy(isBold = bold), activePresetId = null) }
     }
 
     fun setItalic(italic: Boolean) {
-        _uiState.update { it.copy(style = it.style.copy(isItalic = italic)) }
+        _uiState.update { it.copy(style = it.style.copy(isItalic = italic), activePresetId = null) }
     }
 
     fun setFontSize(sizePx: Float) {
-        _uiState.update { it.copy(style = it.style.copy(fontSizePx = sizePx.coerceIn(48f, 240f))) }
+        _uiState.update { it.copy(style = it.style.copy(fontSizePx = sizePx.coerceIn(48f, 240f)), activePresetId = null) }
     }
 
     fun setPosY(percent: Float) {
-        _uiState.update { it.copy(style = it.style.copy(posYPercent = percent.coerceIn(15f, 85f))) }
+        _uiState.update { it.copy(style = it.style.copy(posYPercent = percent.coerceIn(15f, 85f)), activePresetId = null) }
     }
 
     fun setShadowStrength(strength: Float) {
-        _uiState.update { it.copy(style = it.style.copy(shadowStrength = strength.coerceIn(0f, 100f))) }
+        _uiState.update { it.copy(style = it.style.copy(shadowStrength = strength.coerceIn(0f, 100f)), activePresetId = null) }
     }
 
     fun setLetterSpacing(em: Float) {
-        _uiState.update { it.copy(style = it.style.copy(letterSpacingEm = em.coerceIn(-0.08f, 0.25f))) }
+        _uiState.update { it.copy(style = it.style.copy(letterSpacingEm = em.coerceIn(-0.08f, 0.25f)), activePresetId = null) }
     }
 
     fun setPopAnim(enabled: Boolean) {
-        _uiState.update { it.copy(style = it.style.copy(popAnim = enabled)) }
+        _uiState.update { it.copy(style = it.style.copy(popAnim = enabled), activePresetId = null) }
     }
 
     fun setDimBackground(enabled: Boolean) {
-        _uiState.update { it.copy(style = it.style.copy(dimBackground = enabled)) }
+        _uiState.update { it.copy(style = it.style.copy(dimBackground = enabled), activePresetId = null) }
     }
 
     fun importCustomFont(uri: Uri) {
@@ -1180,6 +1293,7 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
                     st.copy(
                         availableFonts = st.availableFonts + fontOpt,
                         style = st.style.copy(fontId = fontOpt.id),
+                        activePresetId = null,
                         statusMessage = "Loaded font: ${fontOpt.displayName}"
                     )
                 }
@@ -1191,14 +1305,14 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
 
     // ---------- Center Focus Point ----------
     fun setFocusEnabled(enabled: Boolean) {
-        _uiState.update { it.copy(focus = it.focus.copy(enabled = enabled)) }
+        _uiState.update { it.copy(focus = it.focus.copy(enabled = enabled), activePresetId = null) }
         if (enabled && _uiState.value.focus.mode == FocusMode.EMOJI) {
             preloadFocusEmoji(_uiState.value.focus.emoji)
         }
     }
 
     fun setFocusMode(mode: FocusMode) {
-        _uiState.update { it.copy(focus = it.focus.copy(mode = mode)) }
+        _uiState.update { it.copy(focus = it.focus.copy(mode = mode), activePresetId = null) }
         if (mode == FocusMode.EMOJI) {
             preloadFocusEmoji(_uiState.value.focus.emoji)
         }
@@ -1212,59 +1326,60 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
                     enabled = if (autoEnable) true else st.focus.enabled,
                     mode = if (autoEnable) FocusMode.EMOJI else st.focus.mode,
                     emoji = primary
-                )
+                ),
+                activePresetId = null
             )
         }
         preloadFocusEmoji(primary)
     }
 
     fun setFocusSize(sizePx: Float) {
-        _uiState.update { it.copy(focus = it.focus.copy(sizePx = sizePx.coerceIn(48f, 240f))) }
+        _uiState.update { it.copy(focus = it.focus.copy(sizePx = sizePx.coerceIn(48f, 240f)), activePresetId = null) }
     }
 
     fun setFocusCaptionGap(gapPx: Float) {
-        _uiState.update { it.copy(focus = it.focus.copy(captionGapPx = gapPx.coerceIn(12f, 200f))) }
+        _uiState.update { it.copy(focus = it.focus.copy(captionGapPx = gapPx.coerceIn(12f, 200f)), activePresetId = null) }
     }
 
     fun setFocusPulse(pulse: Boolean) {
-        _uiState.update { it.copy(focus = it.focus.copy(pulse = pulse)) }
+        _uiState.update { it.copy(focus = it.focus.copy(pulse = pulse), activePresetId = null) }
     }
 
     fun setFocusGlow(glow: Boolean) {
-        _uiState.update { it.copy(focus = it.focus.copy(glow = glow)) }
+        _uiState.update { it.copy(focus = it.focus.copy(glow = glow), activePresetId = null) }
     }
 
     fun setFocusGlowColor(colorArgb: Int) {
-        _uiState.update { it.copy(focus = it.focus.copy(glowColorArgb = colorArgb)) }
+        _uiState.update { it.copy(focus = it.focus.copy(glowColorArgb = colorArgb), activePresetId = null) }
     }
 
     // ---------- 60fps GPU Hypno Overlays ----------
     fun setHypnoType(type: HypnoOverlayType) {
-        _uiState.update { it.copy(hypno = it.hypno.copy(type = type)) }
+        _uiState.update { it.copy(hypno = it.hypno.copy(type = type), activePresetId = null) }
     }
 
     fun setHypnoBlendMode(mode: HypnoBlendMode) {
-        _uiState.update { it.copy(hypno = it.hypno.copy(blendMode = mode)) }
+        _uiState.update { it.copy(hypno = it.hypno.copy(blendMode = mode), activePresetId = null) }
     }
 
     fun setHypnoOpacity(opacity: Float) {
-        _uiState.update { it.copy(hypno = it.hypno.copy(opacity = opacity.coerceIn(0f, 100f))) }
+        _uiState.update { it.copy(hypno = it.hypno.copy(opacity = opacity.coerceIn(0f, 100f)), activePresetId = null) }
     }
 
     fun setHypnoSpeed(speed: Float) {
-        _uiState.update { it.copy(hypno = it.hypno.copy(speed = speed.coerceIn(0.2f, 3.0f))) }
+        _uiState.update { it.copy(hypno = it.hypno.copy(speed = speed.coerceIn(0.2f, 3.0f)), activePresetId = null) }
     }
 
     fun setHypnoDensity(density: Int) {
-        _uiState.update { it.copy(hypno = it.hypno.copy(density = density.coerceIn(2, 12))) }
+        _uiState.update { it.copy(hypno = it.hypno.copy(density = density.coerceIn(2, 12)), activePresetId = null) }
     }
 
     fun setHypnoColor(colorArgb: Int) {
-        _uiState.update { it.copy(hypno = it.hypno.copy(colorArgb = colorArgb)) }
+        _uiState.update { it.copy(hypno = it.hypno.copy(colorArgb = colorArgb), activePresetId = null) }
     }
 
     fun setHypnoReverse(reverse: Boolean) {
-        _uiState.update { it.copy(hypno = it.hypno.copy(reverse = reverse)) }
+        _uiState.update { it.copy(hypno = it.hypno.copy(reverse = reverse), activePresetId = null) }
     }
 
     // ---------- Meditative & Binaural Audio Studio ----------
@@ -1272,6 +1387,7 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
         _uiState.update { st ->
             st.copy(
                 ambient = st.ambient.copy(preset = preset),
+                activePresetId = null,
                 isAuditioningAudio = if (preset == AmbientPreset.NONE) false else st.isAuditioningAudio,
                 ambientPreviewUri = when (preset) {
                     AmbientPreset.NONE -> null
@@ -1292,11 +1408,11 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     fun setAmbientVolume(volume: Float) {
-        _uiState.update { it.copy(ambient = it.ambient.copy(volume = volume.coerceIn(5f, 100f))) }
+        _uiState.update { it.copy(ambient = it.ambient.copy(volume = volume.coerceIn(5f, 100f)), activePresetId = null) }
     }
 
     fun setAmbientFadeEdges(fade: Boolean) {
-        _uiState.update { it.copy(ambient = it.ambient.copy(fadeEdges = fade)) }
+        _uiState.update { it.copy(ambient = it.ambient.copy(fadeEdges = fade), activePresetId = null) }
     }
 
     fun importCustomAudio(uri: Uri) {
@@ -1316,6 +1432,7 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
                     customDisplayName = name
                 ),
                 ambientPreviewUri = uri,
+                activePresetId = null,
                 statusMessage = "Loaded audio: $name"
             )
         }

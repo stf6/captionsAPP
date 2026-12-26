@@ -21,8 +21,14 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Close
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CheckboxDefaults
+import androidx.compose.material3.Icon
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Slider
@@ -31,7 +37,12 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -56,6 +67,7 @@ import com.captionsapp.studio.model.TextCaseMode
 import com.captionsapp.studio.model.TransitionType
 import com.captionsapp.studio.ui.theme.BgDark
 import com.captionsapp.studio.ui.theme.BorderDark
+import com.captionsapp.studio.ui.theme.DangerRed
 import com.captionsapp.studio.ui.theme.PanelAlt
 import com.captionsapp.studio.ui.theme.PanelDark
 import com.captionsapp.studio.ui.theme.PinkAccent
@@ -102,6 +114,8 @@ fun InspectorPanel(
     onPickCustomAudio: () -> Unit,
     modifier: Modifier = Modifier
 ) {
+    var showSavePresetDialog by remember { mutableStateOf(false) }
+
     Surface(
         modifier = modifier,
         color = PanelDark,
@@ -136,6 +150,70 @@ fun InspectorPanel(
                     .verticalScroll(rememberScrollState()),
                 verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
+                // 0. Phase 3A: 1-Tap Style Presets
+                SectionCard(title = "Style Presets (1-Tap)") {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = "Saves font, colors, focus, hypno & audio",
+                            color = TextMuted,
+                            fontSize = 10.sp
+                        )
+                        CompactSecondaryButton("+ Save Current") {
+                            showSavePresetDialog = true
+                        }
+                    }
+
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        state.presets.forEach { preset ->
+                            val isSelected = state.activePresetId == preset.id
+                            Row(
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(8.dp))
+                                    .background(if (isSelected) PinkAccent.copy(alpha = 0.2f) else BgDark)
+                                    .border(
+                                        1.dp,
+                                        if (isSelected) PinkAccent else BorderDark,
+                                        RoundedCornerShape(8.dp)
+                                    )
+                                    .clickable { viewModel.applyPreset(preset) }
+                                    .padding(horizontal = 8.dp, vertical = 5.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(5.dp)
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(8.dp)
+                                        .clip(CircleShape)
+                                        .background(Color(preset.accentColorArgb))
+                                )
+                                Text(
+                                    text = preset.name,
+                                    color = if (isSelected) PinkAccent else TextPrimary,
+                                    fontSize = 11.sp,
+                                    fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium
+                                )
+                                if (!preset.isBuiltIn) {
+                                    Icon(
+                                        imageVector = Icons.Default.Close,
+                                        contentDescription = "Delete preset",
+                                        tint = DangerRed.copy(alpha = 0.85f),
+                                        modifier = Modifier
+                                            .size(13.dp)
+                                            .clickable { viewModel.deleteCustomPreset(preset.id) }
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+
                 // 1. Caption Script
                 SectionCard(title = "Caption Script") {
                     OutlinedTextField(
@@ -383,7 +461,7 @@ fun InspectorPanel(
                     }
                 }
 
-                // 4. Phase 2A: 60fps GPU Hypno Overlays
+                // 4. 60fps GPU Hypno Overlays
                 SectionCard(title = "Hypno Overlays (60fps GPU)") {
                     FlowRow(
                         horizontalArrangement = Arrangement.spacedBy(6.dp),
@@ -461,7 +539,7 @@ fun InspectorPanel(
                     }
                 }
 
-                // 5. Phase 2B: Meditative & Binaural Audio Studio
+                // 5. Meditative & Binaural Audio Studio
                 SectionCard(title = "Meditative & Binaural Audio") {
                     FlowRow(
                         horizontalArrangement = Arrangement.spacedBy(6.dp),
@@ -621,6 +699,78 @@ fun InspectorPanel(
             }
         }
     }
+
+    if (showSavePresetDialog) {
+        SavePresetDialog(
+            onDismiss = { showSavePresetDialog = false },
+            onSave = { name ->
+                viewModel.saveCurrentAsPreset(name)
+                showSavePresetDialog = false
+            }
+        )
+    }
+}
+
+@Composable
+private fun SavePresetDialog(
+    onDismiss: () -> Unit,
+    onSave: (String) -> Unit
+) {
+    var presetName by remember { mutableStateOf("") }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = PanelDark,
+        title = {
+            Text(
+                text = "Save Style Preset",
+                color = TextPrimary,
+                fontWeight = FontWeight.Bold,
+                fontSize = 16.sp
+            )
+        },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text(
+                    text = "Saves your current typography, accent colors, Center Focus Point, Hypno Overlay, transitions, and ambient audio settings for 1-tap reuse.",
+                    color = TextMuted,
+                    fontSize = 12.sp
+                )
+                OutlinedTextField(
+                    value = presetName,
+                    onValueChange = { presetName = it.take(28) },
+                    singleLine = true,
+                    placeholder = { Text("e.g. Pink Serif Hypno", color = TextMuted, fontSize = 12.sp) },
+                    textStyle = TextStyle(color = TextPrimary, fontSize = 13.sp),
+                    colors = OutlinedTextFieldDefaults.colors(
+                        focusedBorderColor = PinkAccent,
+                        unfocusedBorderColor = BorderDark,
+                        focusedContainerColor = BgDark,
+                        unfocusedContainerColor = BgDark
+                    ),
+                    shape = RoundedCornerShape(8.dp),
+                    modifier = Modifier.fillMaxWidth()
+                )
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) {
+                Text("Cancel", color = TextMuted)
+            }
+        },
+        confirmButton = {
+            Button(
+                onClick = { onSave(presetName) },
+                enabled = presetName.trim().isNotEmpty(),
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = PinkAccent,
+                    contentColor = Color(0xFF130B12)
+                )
+            ) {
+                Text("Save Preset", fontWeight = FontWeight.Bold)
+            }
+        }
+    )
 }
 
 @Composable
