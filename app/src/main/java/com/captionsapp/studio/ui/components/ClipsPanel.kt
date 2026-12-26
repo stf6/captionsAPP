@@ -31,17 +31,20 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.ArrowDownward
 import androidx.compose.material.icons.filled.ArrowUpward
+import androidx.compose.material.icons.filled.Build
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.DragHandle
 import androidx.compose.material.icons.filled.Movie
 import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CheckboxDefaults
 import androidx.compose.material3.Icon
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderDefaults
@@ -92,6 +95,8 @@ import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.roundToLong
 
+private val WarnAmber = Color(0xFFFFB347)
+
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun ClipsPanel(
@@ -106,6 +111,7 @@ fun ClipsPanel(
     var draggedClipId by remember { mutableStateOf<String?>(null) }
     var dragOffsetY by remember { mutableFloatStateOf(0f) }
     var moveDialogFromIdx by remember { mutableStateOf<Int?>(null) }
+    var inspectClipId by remember { mutableStateOf<String?>(null) }
     val latestClips by rememberUpdatedState(state.clips)
 
     Surface(
@@ -253,7 +259,7 @@ fun ClipsPanel(
                 }
             }
 
-            // Clips List (Drag handle ≡ to reorder freely, or tap # badge to jump to any slot)
+            // Clips List
             if (state.clips.isEmpty()) {
                 Box(
                     modifier = Modifier
@@ -301,6 +307,7 @@ fun ClipsPanel(
                             globalTrimMs = state.globalTrimMs,
                             onJump = { viewModel.jumpToClipIndex(idx) },
                             onOpenMoveDialog = { moveDialogFromIdx = idx },
+                            onOpenInspectDialog = { inspectClipId = clip.id },
                             onMoveUp = { viewModel.moveClip(idx, -1) },
                             onMoveDown = { viewModel.moveClip(idx, 1) },
                             onDup1 = { viewModel.duplicateClip(idx, 1) },
@@ -342,7 +349,6 @@ fun ClipsPanel(
         }
     }
 
-    // Quick "Move Clip to Position" dialog for fast long-distance jumps in big playlists
     val moveIdx = moveDialogFromIdx
     if (moveIdx != null && moveIdx in state.clips.indices) {
         MoveClipPositionDialog(
@@ -356,6 +362,134 @@ fun ClipsPanel(
             }
         )
     }
+
+    val inspectedClip = inspectClipId?.let { id -> state.clips.firstOrNull { it.id == id } }
+    if (inspectedClip != null) {
+        ClipInspectFixDialog(
+            clip = inspectedClip,
+            isNormalizing = state.normalizingClipId == inspectedClip.id,
+            normalizeProgress = state.normalizingProgress,
+            onNudgeStart = {
+                viewModel.updateClipTrimStart(inspectedClip.id, inspectedClip.trimStartMs + 300L)
+            },
+            onNormalize = { viewModel.normalizeClip(inspectedClip.id) },
+            onDismiss = {
+                if (state.normalizingClipId == null) inspectClipId = null
+            }
+        )
+    }
+}
+
+@Composable
+private fun ClipInspectFixDialog(
+    clip: VideoClip,
+    isNormalizing: Boolean,
+    normalizeProgress: Float,
+    onNudgeStart: () -> Unit,
+    onNormalize: () -> Unit,
+    onDismiss: () -> Unit
+) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = PanelDark,
+        title = {
+            Text(
+                text = "Clip Info & Fix Jitter",
+                color = TextPrimary,
+                fontWeight = FontWeight.Bold,
+                fontSize = 16.sp
+            )
+        },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text(
+                    text = clip.displayName,
+                    color = PinkAccent,
+                    fontSize = 13.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis
+                )
+                Text(
+                    text = "Codec: ${clip.codecLabel.ifBlank { "Unknown" }} • ${clip.width}×${clip.height} • Usable: ${"%.2f".format(clip.durationMs / 1000f)}s",
+                    color = TextMuted,
+                    fontSize = 12.sp
+                )
+                Text(
+                    text = "Current Start: ${"%.2f".format(clip.trimStartMs / 1000f)}s",
+                    color = TextMuted,
+                    fontSize = 12.sp
+                )
+
+                if (clip.diagnosticNote != null) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(8.dp))
+                            .background(WarnAmber.copy(alpha = 0.14f))
+                            .border(1.dp, WarnAmber.copy(alpha = 0.45f), RoundedCornerShape(8.dp))
+                            .padding(8.dp)
+                    ) {
+                        Text(
+                            text = "Detected: ${clip.diagnosticNote}",
+                            color = WarnAmber,
+                            fontSize = 11.sp
+                        )
+                    }
+                } else if (clip.isNormalized) {
+                    Text(
+                        text = "This clip is normalized to clean constant-30fps H.264.",
+                        color = Color(0xFF7FFFD4),
+                        fontSize = 11.sp
+                    )
+                }
+
+                Text(
+                    text = "If this specific clip pauses at the start or end of a cut, tap Fix Jitter below to re-encode just this clip to clean 30fps H.264 with 0.5s keyframes.",
+                    color = TextMuted,
+                    fontSize = 11.sp
+                )
+
+                if (isNormalizing) {
+                    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        Text(
+                            text = "Normalizing clip (${(normalizeProgress * 100).toInt()}%)…",
+                            color = PinkAccent,
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                        LinearProgressIndicator(
+                            progress = { normalizeProgress.coerceIn(0f, 1f) },
+                            color = PinkAccent,
+                            trackColor = BgDark,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(6.dp)
+                                .clip(RoundedCornerShape(999.dp))
+                        )
+                    }
+                } else {
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        CompactSecondaryButton("Skip +0.3s Intro", onClick = onNudgeStart)
+                    }
+                }
+            }
+        },
+        dismissButton = {
+            if (!isNormalizing) {
+                TextButton(onClick = onDismiss) { Text("Close", color = TextMuted) }
+            }
+        },
+        confirmButton = {
+            Button(
+                onClick = onNormalize,
+                enabled = !isNormalizing,
+                colors = ButtonDefaults.buttonColors(containerColor = PinkAccent, contentColor = Color(0xFF130B12))
+            ) {
+                Text(if (isNormalizing) "Fixing…" else "Fix Jitter (Normalize)", fontWeight = FontWeight.Bold)
+            }
+        }
+    )
 }
 
 @Composable
@@ -459,6 +593,7 @@ private fun ClipCardItem(
     globalTrimMs: Long,
     onJump: () -> Unit,
     onOpenMoveDialog: () -> Unit,
+    onOpenInspectDialog: () -> Unit,
     onMoveUp: () -> Unit,
     onMoveDown: () -> Unit,
     onDup1: () -> Unit,
@@ -473,6 +608,7 @@ private fun ClipCardItem(
 ) {
     val trim = effectiveTrim(clip, globalTrimEnabled, globalTrimMs)
     val hasCustomFraming = abs(clip.zoom - 1f) > 0.02f || abs(clip.panX) > 0.01f || abs(clip.panY) > 0.01f
+    val hasDiag = clip.diagnosticNote != null
 
     Surface(
         modifier = Modifier
@@ -490,6 +626,7 @@ private fun ClipCardItem(
             color = when {
                 isDragging -> PinkAccent
                 isActive -> PinkAccent
+                hasDiag -> WarnAmber.copy(alpha = 0.6f)
                 else -> BorderDark
             }
         )
@@ -559,7 +696,6 @@ private fun ClipCardItem(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(5.dp)
                     ) {
-                        // Tappable position pill opens quick Move-to-# dialog
                         Box(
                             modifier = Modifier
                                 .clip(RoundedCornerShape(4.dp))
@@ -604,6 +740,21 @@ private fun ClipCardItem(
                                 overflow = TextOverflow.Ellipsis
                             )
                         }
+                        if (clip.codecLabel.isNotBlank()) {
+                            Box(
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(4.dp))
+                                    .background(BgDark)
+                                    .padding(horizontal = 5.dp, vertical = 2.dp)
+                            ) {
+                                Text(
+                                    text = clip.codecLabel,
+                                    color = if (clip.isNormalized) Color(0xFF7FFFD4) else TextMuted,
+                                    fontSize = 9.sp,
+                                    fontWeight = FontWeight.SemiBold
+                                )
+                            }
+                        }
                         if (hasCustomFraming) {
                             Box(
                                 modifier = Modifier
@@ -621,12 +772,17 @@ private fun ClipCardItem(
                         }
                     }
 
-                    // Action buttons row
+                    // Action buttons row (includes Fix Jitter / Inspect wrench button)
                     Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                         MiniIconAction(Icons.Default.ArrowUpward, enabled = index > 0, onClick = onMoveUp)
                         MiniIconAction(Icons.Default.ArrowDownward, enabled = index < totalClips - 1, onClick = onMoveDown)
                         MiniIconAction(Icons.Default.ContentCopy, tint = PinkAccent, onClick = onDup1)
                         SmallStepButton("+5", tint = PinkAccent, onClick = onDup5)
+                        MiniIconAction(
+                            icon = if (hasDiag) Icons.Default.Warning else Icons.Default.Build,
+                            tint = if (hasDiag) WarnAmber else TextMuted,
+                            onClick = onOpenInspectDialog
+                        )
                         MiniIconAction(Icons.Default.Close, tint = DangerRed, onClick = onRemove)
                     }
                 }
@@ -657,7 +813,7 @@ private fun ClipCardItem(
                 onTrimStartChange = onTrimStartChange
             )
 
-            // Always-visible Individual Clip Length control (overrides Auto-Trim per clip!)
+            // Always-visible Individual Clip Length control
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,

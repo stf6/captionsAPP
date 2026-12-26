@@ -99,16 +99,16 @@ data class VideoClip(
     val height: Int,
     val trimStartMs: Long = 0L,
     val trimDurationMs: Long = 1000L,
-    val customDurationMs: Long? = null, // Overrides global Auto-Trim for this clip when non-null
-    val zoom: Float = 1f,               // 0.25f..4.0f (1.0f = exact cover-fill)
-    val panX: Float = 0f,               // Normalized horizontal pan (-1.5f..1.5f of canvas width)
-    val panY: Float = 0f,               // Normalized vertical pan (-1.5f..1.5f of canvas height)
-    val thumbnail: Bitmap? = null
+    val customDurationMs: Long? = null,
+    val zoom: Float = 1f,
+    val panX: Float = 0f,
+    val panY: Float = 0f,
+    val thumbnail: Bitmap? = null,
+    val codecLabel: String = "",
+    val diagnosticNote: String? = null,
+    val isNormalized: Boolean = false
 )
 
-// Computes exact cover-fit scale factors (baseScaleX, baseScaleY) when an uncropped video is
-// stretched onto an output canvas of aspect ratio targetAspectRatio.
-// Shared identically by Live Preview graphicsLayer and Media3 Transformer ClipFramingEffect.
 fun computeCoverBaseScales(clipWidth: Int, clipHeight: Int, targetAspectRatio: Float): Pair<Float, Float> {
     if (clipWidth <= 0 || clipHeight <= 0 || targetAspectRatio <= 0f) return 1f to 1f
     val clipRatio = clipWidth.toFloat() / clipHeight.toFloat()
@@ -201,6 +201,8 @@ data class EditorUiState(
     val exportState: ExportProgressState = ExportProgressState.Idle,
     val isImporting: Boolean = false,
     val importStatus: String = "",
+    val normalizingClipId: String? = null,
+    val normalizingProgress: Float = 0f,
     val statusMessage: String? = null
 )
 

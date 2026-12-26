@@ -7,6 +7,7 @@ import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Matrix
 import android.graphics.PorterDuff
+import android.net.Uri
 import android.os.Build
 import android.os.Environment
 import android.os.Handler
@@ -58,8 +59,6 @@ object VideoExporter {
         val durationMs: Long
     )
 
-    // Single-pass OpenGL MatrixTransformation that outputs exact (outW, outH) while preserving the
-    // full uncropped source video for interactive pan & zoom — 100% identical to Live Preview.
     private class ClipFramingEffect(
         private val outW: Int,
         private val outH: Int,
@@ -77,13 +76,45 @@ object VideoExporter {
             )
             matrix = Matrix().apply {
                 postScale(baseScaleX * zoom, baseScaleY * zoom)
-                // OpenGL NDC spans [-1, +1] (width=2, height=2) with +Y pointing UP
                 postTranslate(panX * 2f, -panY * 2f)
             }
             return Size(outW, outH)
         }
 
         override fun getMatrix(presentationTimeUs: Long): Matrix = matrix
+    }
+
+    // Re-encodes a single problematic clip (VFR, broken edit-list, sparse keyframes, embedded thumbnail
+    // track, or open-GOP HEVC) into a clean constant-30fps H.264 MP4 with 0.5s keyframes.
+    suspend fun normalizeSingleClip(
+        context: Context,
+        sourceUri: Uri,
+        onProgress: (Float) -> Unit
+    ): File {
+        val normDir = File(context.cacheDir, "normalized").apply { mkdirs() }
+        val outFile = File(normDir, "norm_${System.currentTimeMillis()}.mp4")
+        if (outFile.exists()) outFile.delete()
+
+        val mediaItem = MediaItem.fromUri(sourceUri)
+        val frameNormalizer = FrameDropEffect.createDefaultFrameDropEffect(30f)
+        val edited = EditedMediaItem.Builder(mediaItem)
+            .setEffects(Effects(emptyList(), listOf<Effect>(frameNormalizer)))
+            .build()
+
+        val composition = Composition.Builder(listOf(EditedMediaItemSequence(listOf(edited))))
+            .setHdrMode(Composition.HDR_MODE_TONE_MAP_HDR_TO_SDR_USING_OPEN_GL)
+            .build()
+
+        runTransformerOnMain(
+            context = context,
+            composition = composition,
+            outputPath = outFile.absolutePath,
+            targetBitrate = 10_000_000,
+            iFrameIntervalSec = 0.5f,
+            onProgress = onProgress
+        )
+
+        return outFile
     }
 
     suspend fun exportToGallery(
@@ -208,6 +239,7 @@ object VideoExporter {
                 composition = composition,
                 outputPath = tempFile.absolutePath,
                 targetBitrate = targetBitrate,
+                iFrameIntervalSec = 1f,
                 onProgress = { pct ->
                     val scaled = 0.05f + pct * 0.90f
                     onProgress(scaled, "Hardware encoding MP4 (${(pct * 100).toInt()}%)…")
@@ -230,6 +262,7 @@ object VideoExporter {
         composition: Composition,
         outputPath: String,
         targetBitrate: Int,
+        iFrameIntervalSec: Float,
         onProgress: (Float) -> Unit
     ) = withContext(Dispatchers.Main) {
         suspendCancellableCoroutine<Unit> { cont ->
@@ -252,7 +285,7 @@ object VideoExporter {
 
             val videoEncoderSettings = VideoEncoderSettings.Builder()
                 .setBitrate(targetBitrate)
-                .setiFrameIntervalSeconds(1f)
+                .setiFrameIntervalSeconds(iFrameIntervalSec)
                 .build()
 
             val encoderFactory = DefaultEncoderFactory.Builder(context)
@@ -284,7 +317,7 @@ object VideoExporter {
                         if (cont.isActive) {
                             cont.resumeWithException(
                                 IllegalStateException(
-                                    exportException.localizedMessage ?: "Hardware video export failed",
+                                    exportException.localizedMessage ?: "Hardware video processing failed",
                                     exportException
                                 )
                             )
