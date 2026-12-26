@@ -2016,6 +2016,10 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
                 BodyVfxType.RADIAL_ENERGY -> 0xFF6BA8FF.toInt()
                 BodyVfxType.GLOW_WINGS -> 0xFFFFE08A.toInt()
                 BodyVfxType.HEART_AURA -> 0xFFFF6CA8.toInt()
+                BodyVfxType.HYPNO_SPIRAL_ELECTRIC -> 0xFFFF4FD8.toInt()
+                BodyVfxType.HYPNO_HEART_TUNNEL -> 0xFFFF5EBF.toInt()
+                BodyVfxType.HYPNO_PULSE_RINGS -> 0xFF7EE8FA.toInt()
+                BodyVfxType.HYPNO_VORTEX_PORTAL -> 0xFFB98BFF.toInt()
                 BodyVfxType.NONE -> st.depth.vfxColorArgb
             }
             st.copy(

@@ -167,8 +167,8 @@ fun FilmstripTimelineBar(
             }
     }
 
-    val videoTrackHeight = if (compactHeight) 38.dp else 48.dp
-    val subTrackHeight = if (compactHeight) 24.dp else 28.dp
+    val videoTrackHeight = if (compactHeight) 36.dp else 44.dp
+    val subTrackHeight = if (compactHeight) 22.dp else 26.dp
     val rulerHeight = 20.dp
 
     Surface(

@@ -533,6 +533,58 @@ class DepthCompositeGlEffect(
                         core += fill * 0.72;
                         glow += (fill * 0.55 + edge * 0.75);
                     }
+                } else if (uBodyVfxType == 6) {
+                    // Electric Hypno Spiral
+                    float r = length(p);
+                    float ang = atan(p.y, p.x + 0.0001);
+                    float jitter = sin(ang * 15.0 + t * 6.5) * cos(r * 18.0 - t * 4.5) * 0.24
+                        + sin(ang * 29.0 - t * 10.0 + r * 12.0) * 0.12;
+                    float phase = ang * 5.0 + r * 11.5 - t * 3.8 + jitter;
+                    float ridge = pow(clamp(0.5 + 0.5 * sin(phase), 0.0, 1.0), 3.4);
+                    float arc = exp(-abs(sin(phase * 0.5)) * 18.0);
+                    float centerFade = smoothstep(0.03, 0.18, r);
+                    float outerSoft = 1.0 - smoothstep(0.95, 1.85, r);
+                    core = (arc * 1.05 + pow(ridge, 3.0) * 0.8) * centerFade;
+                    glow = (ridge * 1.0 + arc * 0.72 + exp(-r * 2.6) * 0.5) * (0.45 + 0.55 * outerSoft);
+                } else if (uBodyVfxType == 7) {
+                    // Hypno Heart Tunnel
+                    vec2 hq = vec2(p.x, -p.y) / 1.15 + vec2(0.0, 0.48);
+                    float ang = atan(hq.y - 0.52, p.x + 0.0001);
+                    float hd = sdHeart(hq);
+                    float jitter = (sin(ang * 13.0 + t * 5.8) * cos(ang * 7.0 - t * 4.1)
+                        + sin(ang * 25.0 - t * 9.0) * 0.4) * 0.032;
+                    float wave = fract((hd + jitter) * 3.2 - t * 0.78);
+                    float distToRing = min(wave, 1.0 - wave);
+                    float ringCore = exp(-distToRing * 32.0);
+                    float ringGlow = exp(-distToRing * 8.5);
+                    float spark = pow(clamp(0.5 + 0.5 * sin(ang * 19.0 + t * 7.5), 0.0, 1.0), 4.0);
+                    core = ringCore * (0.95 + 0.45 * spark);
+                    glow = ringGlow * 0.92 + ringCore * 0.45 + exp(-abs(hd) * 5.5) * 0.35;
+                } else if (uBodyVfxType == 8) {
+                    // Electric Hypno Rings
+                    float r = length(p);
+                    float ang = atan(p.y, p.x + 0.0001);
+                    float electric = sin(ang * 14.0 + t * 6.0) * cos(ang * 9.0 - t * 4.5) * 0.036
+                        + sin(ang * 27.0 - t * 11.0 + r * 14.0) * 0.018;
+                    float phase = fract((r + electric) * 2.8 - t * 0.85);
+                    float dRing = min(phase, 1.0 - phase);
+                    float phase2 = fract((r - electric * 1.2) * 2.8 - t * 0.85 + 0.06);
+                    float dRing2 = min(phase2, 1.0 - phase2);
+                    float centerSoft = smoothstep(0.02, 0.14, r);
+                    core = (exp(-dRing * 36.0) + 0.55 * exp(-dRing2 * 44.0)) * centerSoft;
+                    glow = (exp(-dRing * 9.0) * 0.95 + exp(-dRing2 * 13.0) * 0.48 + exp(-r * 2.2) * 0.45);
+                } else if (uBodyVfxType == 9) {
+                    // Plasma Vortex Portal
+                    float r = length(p);
+                    float ang = atan(p.y, p.x + 0.0001);
+                    float invR = 1.0 / (r + 0.16);
+                    float twist = ang * 6.0 + invR * 2.8 - t * 3.4;
+                    float streams = pow(clamp(0.5 + 0.5 * sin(twist + sin(r * 10.0 - t * 4.0) * 0.6), 0.0, 1.0), 3.0);
+                    float pulseDepth = pow(clamp(0.5 + 0.5 * sin(invR * 4.4 - t * 4.6), 0.0, 1.0), 2.4);
+                    float portalRim = exp(-abs(r - (0.62 + 0.05 * sin(t * 3.0))) * 14.0);
+                    float coreBright = exp(-r * 3.4);
+                    core = (streams * pulseDepth * 1.15 + portalRim * 0.9 + coreBright * 0.85);
+                    glow = (streams * 0.85 + pulseDepth * 0.55 + portalRim * 0.95 + coreBright * 0.75);
                 }
 
                 float intensity = clamp(glow, 0.0, 1.25);

@@ -24,7 +24,22 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.AutoAwesome
+import androidx.compose.material.icons.filled.AutoFixHigh
+import androidx.compose.material.icons.filled.Bookmarks
+import androidx.compose.material.icons.filled.CenterFocusStrong
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.EditNote
+import androidx.compose.material.icons.filled.Flare
+import androidx.compose.material.icons.filled.KeyboardArrowDown
+import androidx.compose.material.icons.filled.KeyboardArrowUp
+import androidx.compose.material.icons.filled.Mic
+import androidx.compose.material.icons.filled.MusicNote
+import androidx.compose.material.icons.filled.Palette
+import androidx.compose.material.icons.filled.Person
+import androidx.compose.material.icons.filled.TextFields
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -147,10 +162,18 @@ fun InspectorPanel(
     onPickVoiceVideo: () -> Unit,
     modifier: Modifier = Modifier,
     sectionFilter: InspectorSectionFilter = InspectorSectionFilter.ALL,
-    showHeader: Boolean = true
+    showHeader: Boolean = true,
+    externalOpenSectionRequest: Pair<String, Int>? = null
 ) {
     var showSavePresetDialog by remember { mutableStateOf(false) }
     var selectedTemplateCategory by remember { mutableStateOf("All") }
+    var expandedSectionId by remember { mutableStateOf<String?>(null) }
+    val useCollapsibleButtons = sectionFilter == InspectorSectionFilter.ALL
+
+    LaunchedEffect(externalOpenSectionRequest) {
+        val req = externalOpenSectionRequest ?: return@LaunchedEffect
+        expandedSectionId = req.first
+    }
 
     Surface(
         modifier = modifier,
@@ -177,7 +200,15 @@ fun InspectorPanel(
                         fontWeight = FontWeight.Bold,
                         letterSpacing = 0.8.sp
                     )
-                    BadgePill("$segmentCount segments")
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        if (useCollapsibleButtons && expandedSectionId != null) {
+                            CompactGhostButton("Hide") { expandedSectionId = null }
+                        }
+                        BadgePill("$segmentCount segs")
+                    }
                 }
             }
 
@@ -190,7 +221,14 @@ fun InspectorPanel(
             ) {
                 if (sectionFilter == InspectorSectionFilter.ALL || sectionFilter == InspectorSectionFilter.PRESETS) {
                 // 0. 1-Tap Saved Style Presets
-                SectionCard(title = "Style Presets (1-Tap Looks)") {
+                CollapsibleSectionCard(
+                    title = "Style Presets",
+                    icon = Icons.Default.Bookmarks,
+                    badgeText = state.savedPresets.firstOrNull { it.id == state.activePresetId }?.name,
+                    collapsible = useCollapsibleButtons,
+                    expanded = !useCollapsibleButtons || expandedSectionId == "presets",
+                    onToggle = { expandedSectionId = if (expandedSectionId == "presets") null else "presets" }
+                ) {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.SpaceBetween,
@@ -226,7 +264,14 @@ fun InspectorPanel(
                 }
                 if (sectionFilter == InspectorSectionFilter.ALL || sectionFilter == InspectorSectionFilter.TEXT_SCRIPT) {
                 // 1. Caption Script
-                SectionCard(title = "Caption Script") {
+                CollapsibleSectionCard(
+                    title = "Caption Script",
+                    icon = Icons.Default.EditNote,
+                    badgeText = "${words.size} words",
+                    collapsible = useCollapsibleButtons,
+                    expanded = !useCollapsibleButtons || expandedSectionId == "script",
+                    onToggle = { expandedSectionId = if (expandedSectionId == "script") null else "script" }
+                ) {
                     OutlinedTextField(
                         value = state.captionText,
                         onValueChange = { viewModel.setCaptionText(it) },
@@ -278,7 +323,14 @@ fun InspectorPanel(
                 }
                 if (sectionFilter == InspectorSectionFilter.ALL || sectionFilter == InspectorSectionFilter.TEMPLATES_FX) {
                 // 2. Filmora-Style Visual Text Templates & Animations
-                SectionCard(title = "Text Templates & Animated FX") {
+                CollapsibleSectionCard(
+                    title = "Text Templates & FX",
+                    icon = Icons.Default.AutoAwesome,
+                    badgeText = state.style.designStyle.label.takeIf { state.style.designStyle != TextDesignStyle.CLEAN },
+                    collapsible = useCollapsibleButtons,
+                    expanded = !useCollapsibleButtons || expandedSectionId == "templates",
+                    onToggle = { expandedSectionId = if (expandedSectionId == "templates") null else "templates" }
+                ) {
                     FlowRow(
                         horizontalArrangement = Arrangement.spacedBy(6.dp),
                         verticalArrangement = Arrangement.spacedBy(6.dp)
@@ -402,7 +454,19 @@ fun InspectorPanel(
                 }
                 if (sectionFilter == InspectorSectionFilter.ALL || sectionFilter == InspectorSectionFilter.DEPTH_BODY_VFX) {
                 // 2.5. Offline Person Depth Mask & Behind-Subject Body VFX
-                SectionCard(title = "Depth Mask & Body VFX (Offline AI)") {
+                CollapsibleSectionCard(
+                    title = "Depth Mask & Body VFX",
+                    icon = Icons.Default.Person,
+                    badgeText = when {
+                        !state.depth.enabled -> null
+                        state.depth.bodyVfx != BodyVfxType.NONE -> state.depth.bodyVfx.label.take(15)
+                        state.depth.textBehindPerson -> "Text Behind"
+                        else -> "Active"
+                    },
+                    collapsible = useCollapsibleButtons,
+                    expanded = !useCollapsibleButtons || expandedSectionId == "depth",
+                    onToggle = { expandedSectionId = if (expandedSectionId == "depth") null else "depth" }
+                ) {
                     val d = state.depth
                     Row(
                         modifier = Modifier.fillMaxWidth(),
@@ -464,15 +528,22 @@ fun InspectorPanel(
                         }
                     }
 
-                    val bodyCards = listOf(
+                    val energyCards = listOf(
                         BodyVfxType.NEON_HEART,
-                        BodyVfxType.BODY_OUTLINE,
                         BodyVfxType.RADIAL_ENERGY,
+                        BodyVfxType.BODY_OUTLINE,
                         BodyVfxType.GLOW_WINGS,
                         BodyVfxType.HEART_AURA
                     )
+                    val hypnoBgCards = listOf(
+                        BodyVfxType.HYPNO_SPIRAL_ELECTRIC,
+                        BodyVfxType.HYPNO_HEART_TUNNEL,
+                        BodyVfxType.HYPNO_PULSE_RINGS,
+                        BodyVfxType.HYPNO_VORTEX_PORTAL
+                    )
+
                     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        bodyCards.chunked(2).forEach { pair ->
+                        energyCards.chunked(2).forEach { pair ->
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
                                 horizontalArrangement = Arrangement.spacedBy(8.dp)
@@ -493,6 +564,36 @@ fun InspectorPanel(
                                 }
                                 if (pair.size == 1) {
                                     Spacer(Modifier.weight(1f))
+                                }
+                            }
+                        }
+
+                        Text(
+                            text = "Electric Background Hypno VFX (Behind Subject)",
+                            color = PinkAccent,
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            modifier = Modifier.padding(top = 4.dp)
+                        )
+
+                        hypnoBgCards.chunked(2).forEach { pair ->
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                pair.forEach { vfx ->
+                                    BodyVfxPreviewCard(
+                                        vfx = vfx,
+                                        selected = d.enabled && d.bodyVfx == vfx,
+                                        onClick = {
+                                            if (d.enabled && d.bodyVfx == vfx) {
+                                                viewModel.setBodyVfxType(BodyVfxType.NONE)
+                                            } else {
+                                                viewModel.setBodyVfxType(vfx)
+                                            }
+                                        },
+                                        modifier = Modifier.weight(1f)
+                                    )
                                 }
                             }
                         }
@@ -552,7 +653,18 @@ fun InspectorPanel(
                 }
                 if (sectionFilter == InspectorSectionFilter.ALL || sectionFilter == InspectorSectionFilter.VOICE_AI) {
                 // 3. Offline Whisper base.en Voice-to-Caption AI (Uncensored • Punctuated)
-                SectionCard(title = "Voice-to-Caption AI (Whisper base.en)") {
+                CollapsibleSectionCard(
+                    title = "Voice AI (Whisper)",
+                    icon = Icons.Default.Mic,
+                    badgeText = when {
+                        state.voice.timedWords.isNotEmpty() -> "${state.voice.timedWords.size}w synced"
+                        state.voice.modelReady -> "Ready ✓"
+                        else -> null
+                    },
+                    collapsible = useCollapsibleButtons,
+                    expanded = !useCollapsibleButtons || expandedSectionId == "voice_ai",
+                    onToggle = { expandedSectionId = if (expandedSectionId == "voice_ai") null else "voice_ai" }
+                ) {
                     val v = state.voice
                     val busy = v.isDownloadingModel || v.isTranscribing
 
@@ -757,7 +869,14 @@ fun InspectorPanel(
                 }
                 if (sectionFilter == InspectorSectionFilter.ALL || sectionFilter == InspectorSectionFilter.TEXT_SCRIPT) {
                 // 4. Per-Word Color Styling
-                SectionCard(title = "Word Colors (Tap any word)") {
+                CollapsibleSectionCard(
+                    title = "Word Colors",
+                    icon = Icons.Default.Palette,
+                    badgeText = if (state.wordColors.isNotEmpty()) "${state.wordColors.size} colored" else null,
+                    collapsible = useCollapsibleButtons,
+                    expanded = !useCollapsibleButtons || expandedSectionId == "word_colors",
+                    onToggle = { expandedSectionId = if (expandedSectionId == "word_colors") null else "word_colors" }
+                ) {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.SpaceBetween,
@@ -839,7 +958,14 @@ fun InspectorPanel(
                 }
                 if (sectionFilter == InspectorSectionFilter.ALL || sectionFilter == InspectorSectionFilter.HYPNO_FOCUS) {
                 // 5. Center Focus Point
-                SectionCard(title = "Center Focus Point (iOS Emoji)") {
+                CollapsibleSectionCard(
+                    title = "Center Focus Point",
+                    icon = Icons.Default.CenterFocusStrong,
+                    badgeText = if (state.focus.enabled) state.focus.emoji else null,
+                    collapsible = useCollapsibleButtons,
+                    expanded = !useCollapsibleButtons || expandedSectionId == "focus",
+                    onToggle = { expandedSectionId = if (expandedSectionId == "focus") null else "focus" }
+                ) {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.SpaceBetween,
@@ -958,7 +1084,14 @@ fun InspectorPanel(
                 }
                 if (sectionFilter == InspectorSectionFilter.ALL || sectionFilter == InspectorSectionFilter.HYPNO_FOCUS) {
                 // 6. 60fps GPU Hypno Overlays
-                SectionCard(title = "Hypno Overlays (60fps GPU)") {
+                CollapsibleSectionCard(
+                    title = "Hypno Overlays",
+                    icon = Icons.Default.Flare,
+                    badgeText = state.hypno.type.label.takeIf { state.hypno.type != HypnoOverlayType.NONE },
+                    collapsible = useCollapsibleButtons,
+                    expanded = !useCollapsibleButtons || expandedSectionId == "hypno",
+                    onToggle = { expandedSectionId = if (expandedSectionId == "hypno") null else "hypno" }
+                ) {
                     FlowRow(
                         horizontalArrangement = Arrangement.spacedBy(6.dp),
                         verticalArrangement = Arrangement.spacedBy(6.dp)
@@ -1038,7 +1171,14 @@ fun InspectorPanel(
                 }
                 if (sectionFilter == InspectorSectionFilter.ALL || sectionFilter == InspectorSectionFilter.AUDIO_STUDIO) {
                 // 7. Meditative & Binaural Audio Studio
-                SectionCard(title = "Meditative & Binaural Audio") {
+                CollapsibleSectionCard(
+                    title = "Meditative & Binaural Audio",
+                    icon = Icons.Default.MusicNote,
+                    badgeText = state.ambient.preset.label.takeIf { state.ambient.preset != AmbientPreset.NONE },
+                    collapsible = useCollapsibleButtons,
+                    expanded = !useCollapsibleButtons || expandedSectionId == "audio",
+                    onToggle = { expandedSectionId = if (expandedSectionId == "audio") null else "audio" }
+                ) {
                     FlowRow(
                         horizontalArrangement = Arrangement.spacedBy(6.dp),
                         verticalArrangement = Arrangement.spacedBy(6.dp)
@@ -1103,7 +1243,14 @@ fun InspectorPanel(
                 }
                 if (sectionFilter == InspectorSectionFilter.ALL || sectionFilter == InspectorSectionFilter.FONT_STYLE) {
                 // 8. Typography, Position & Custom Fonts
-                SectionCard(title = "Typography & Position") {
+                CollapsibleSectionCard(
+                    title = "Typography & Position",
+                    icon = Icons.Default.TextFields,
+                    badgeText = "${state.style.fontSizePx.roundToInt()}px",
+                    collapsible = useCollapsibleButtons,
+                    expanded = !useCollapsibleButtons || expandedSectionId == "typography",
+                    onToggle = { expandedSectionId = if (expandedSectionId == "typography") null else "typography" }
+                ) {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.SpaceBetween,
@@ -1179,7 +1326,14 @@ fun InspectorPanel(
                 }
                 if (sectionFilter == InspectorSectionFilter.ALL || sectionFilter == InspectorSectionFilter.TRANSITIONS) {
                 // 9. Clip Transitions
-                SectionCard(title = "Clip Transitions") {
+                CollapsibleSectionCard(
+                    title = "Clip Transitions",
+                    icon = Icons.Default.AutoFixHigh,
+                    badgeText = state.transitionType.label.takeIf { state.transitionType != TransitionType.NONE },
+                    collapsible = useCollapsibleButtons,
+                    expanded = !useCollapsibleButtons || expandedSectionId == "transitions",
+                    onToggle = { expandedSectionId = if (expandedSectionId == "transitions") null else "transitions" }
+                ) {
                     FlowRow(
                         horizontalArrangement = Arrangement.spacedBy(6.dp),
                         verticalArrangement = Arrangement.spacedBy(6.dp)
@@ -1540,6 +1694,10 @@ private fun BodyVfxPreviewCard(
         BodyVfxType.RADIAL_ENERGY -> Triple(Color(0xFF6BA8FF), "\uD83D\uDCA5", "Energy Pulse")
         BodyVfxType.GLOW_WINGS -> Triple(Color(0xFFFFE08A), "\u2728", "Light Wings")
         BodyVfxType.HEART_AURA -> Triple(Color(0xFFFF7BAC), "\uD83D\uDC96", "Heart Sparks")
+        BodyVfxType.HYPNO_SPIRAL_ELECTRIC -> Triple(Color(0xFFFF4FD8), "\uD83C\uDF00", "Electric Spiral")
+        BodyVfxType.HYPNO_HEART_TUNNEL -> Triple(Color(0xFFFF5EBF), "\uD83D\uDC9E", "Heart Tunnel")
+        BodyVfxType.HYPNO_PULSE_RINGS -> Triple(Color(0xFF7EE8FA), "\u26A1", "Hypno Rings")
+        BodyVfxType.HYPNO_VORTEX_PORTAL -> Triple(Color(0xFFB98BFF), "\uD83D\uDD2E", "Vortex Portal")
         BodyVfxType.NONE -> Triple(PinkAccent, "", "")
     }
 
@@ -1702,29 +1860,107 @@ private fun SaveStylePresetDialog(
 }
 
 @Composable
-private fun SectionCard(
+private fun CollapsibleSectionCard(
     title: String,
+    icon: ImageVector,
+    badgeText: String?,
+    collapsible: Boolean,
+    expanded: Boolean,
+    onToggle: () -> Unit,
     content: @Composable () -> Unit
 ) {
+    val activeAccent = expanded || badgeText != null
     Surface(
         color = PanelAlt,
         shape = RoundedCornerShape(10.dp),
-        border = BorderStroke(1.dp, BorderDark)
+        border = BorderStroke(1.dp, if (expanded && collapsible) PinkAccent.copy(alpha = 0.7f) else BorderDark)
     ) {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(11.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp)
-        ) {
-            Text(
-                text = title.uppercase(),
-                color = Color(0xFFE4E4EE),
-                fontSize = 11.sp,
-                fontWeight = FontWeight.Bold,
-                letterSpacing = 0.6.sp
-            )
-            content()
+        Column(modifier = Modifier.fillMaxWidth()) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .then(if (collapsible) Modifier.clickable { onToggle() } else Modifier)
+                    .padding(horizontal = 10.dp, vertical = if (collapsible) 9.dp else 8.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    modifier = Modifier.weight(1f)
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(26.dp)
+                            .clip(RoundedCornerShape(7.dp))
+                            .background(if (activeAccent) PinkAccent.copy(alpha = 0.18f) else BgDark)
+                            .border(
+                                1.dp,
+                                if (activeAccent) PinkAccent.copy(alpha = 0.65f) else BorderDark,
+                                RoundedCornerShape(7.dp)
+                            ),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(
+                            imageVector = icon,
+                            contentDescription = null,
+                            tint = if (activeAccent) PinkAccent else TextMuted,
+                            modifier = Modifier.size(15.dp)
+                        )
+                    }
+
+                    Text(
+                        text = title,
+                        color = if (expanded) Color.White else TextPrimary,
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.Bold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    if (!badgeText.isNullOrBlank()) {
+                        Box(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(6.dp))
+                                .background(PinkAccent.copy(alpha = 0.16f))
+                                .padding(horizontal = 6.dp, vertical = 2.dp)
+                        ) {
+                            Text(
+                                text = badgeText,
+                                color = PinkAccent,
+                                fontSize = 9.sp,
+                                fontWeight = FontWeight.Bold,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                    }
+                    if (collapsible) {
+                        Icon(
+                            imageVector = if (expanded) Icons.Default.KeyboardArrowUp else Icons.Default.KeyboardArrowDown,
+                            contentDescription = if (expanded) "Collapse" else "Expand",
+                            tint = if (expanded) PinkAccent else TextMuted,
+                            modifier = Modifier.size(18.dp)
+                        )
+                    }
+                }
+            }
+
+            if (expanded) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(start = 11.dp, end = 11.dp, bottom = 11.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    content()
+                }
+            }
         }
     }
 }

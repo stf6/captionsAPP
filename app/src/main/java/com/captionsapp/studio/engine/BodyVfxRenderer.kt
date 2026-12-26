@@ -125,6 +125,58 @@ object BodyVfxRenderer {
                     core += fill * 0.72;
                     glow += (fill * 0.55 + edge * 0.75);
                 }
+            } else if (uVfxType == 6) {
+                // Electric Hypno Spiral (crackling plasma spiral arms behind subject)
+                float r = length(p);
+                float ang = atan(p.y, p.x + 0.0001);
+                float jitter = sin(ang * 15.0 + t * 6.5) * cos(r * 18.0 - t * 4.5) * 0.24
+                    + sin(ang * 29.0 - t * 10.0 + r * 12.0) * 0.12;
+                float phase = ang * 5.0 + r * 11.5 - t * 3.8 + jitter;
+                float ridge = pow(clamp(0.5 + 0.5 * sin(phase), 0.0, 1.0), 3.4);
+                float arc = exp(-abs(sin(phase * 0.5)) * 18.0);
+                float centerFade = smoothstep(0.03, 0.18, r);
+                float outerSoft = 1.0 - smoothstep(0.95, 1.85, r);
+                core = (arc * 1.05 + pow(ridge, 3.0) * 0.8) * centerFade;
+                glow = (ridge * 1.0 + arc * 0.72 + exp(-r * 2.6) * 0.5) * (0.45 + 0.55 * outerSoft);
+            } else if (uVfxType == 7) {
+                // Hypno Heart Tunnel (concentric pulsing electric neon heart rings)
+                float2 hq = float2(p.x, -p.y) / 1.15 + float2(0.0, 0.48);
+                float ang = atan(hq.y - 0.52, p.x + 0.0001);
+                float hd = sdHeart(hq);
+                float jitter = (sin(ang * 13.0 + t * 5.8) * cos(ang * 7.0 - t * 4.1)
+                    + sin(ang * 25.0 - t * 9.0) * 0.4) * 0.032;
+                float wave = fract((hd + jitter) * 3.2 - t * 0.78);
+                float distToRing = min(wave, 1.0 - wave);
+                float ringCore = exp(-distToRing * 32.0);
+                float ringGlow = exp(-distToRing * 8.5);
+                float spark = pow(clamp(0.5 + 0.5 * sin(ang * 19.0 + t * 7.5), 0.0, 1.0), 4.0);
+                core = ringCore * (0.95 + 0.45 * spark);
+                glow = ringGlow * 0.92 + ringCore * 0.45 + exp(-abs(hd) * 5.5) * 0.35;
+            } else if (uVfxType == 8) {
+                // Electric Hypno Rings (high-energy crackling concentric shockwaves)
+                float r = length(p);
+                float ang = atan(p.y, p.x + 0.0001);
+                float electric = sin(ang * 14.0 + t * 6.0) * cos(ang * 9.0 - t * 4.5) * 0.036
+                    + sin(ang * 27.0 - t * 11.0 + r * 14.0) * 0.018;
+                float phase = fract((r + electric) * 2.8 - t * 0.85);
+                float dRing = min(phase, 1.0 - phase);
+                float phase2 = fract((r - electric * 1.2) * 2.8 - t * 0.85 + 0.06);
+                float dRing2 = min(phase2, 1.0 - phase2);
+                float centerSoft = smoothstep(0.02, 0.14, r);
+                core = (exp(-dRing * 36.0) + 0.55 * exp(-dRing2 * 44.0)) * centerSoft;
+                glow = (exp(-dRing * 9.0) * 0.95 + exp(-dRing2 * 13.0) * 0.48 + exp(-r * 2.2) * 0.45);
+            } else if (uVfxType == 9) {
+                // Plasma Vortex Portal (swirling hypnotic star-vortex energy tunnel)
+                float r = length(p);
+                float ang = atan(p.y, p.x + 0.0001);
+                float invR = 1.0 / (r + 0.16);
+                float twist = ang * 6.0 + invR * 2.8 - t * 3.4;
+                float streams = pow(clamp(0.5 + 0.5 * sin(twist + sin(r * 10.0 - t * 4.0) * 0.6), 0.0, 1.0), 3.0);
+                float pulseDepth = pow(clamp(0.5 + 0.5 * sin(invR * 4.4 - t * 4.6), 0.0, 1.0), 2.4);
+                float portalRim = exp(-abs(r - (0.62 + 0.05 * sin(t * 3.0))) * 14.0);
+                float coreBright = exp(-r * 3.4);
+                core = (streams * pulseDepth * 1.15 + portalRim * 0.9 + coreBright * 0.85);
+                glow = (streams * 0.85 + pulseDepth * 0.55 + portalRim * 0.95 + coreBright * 0.75);
             }
 
             float intensity = clamp(glow, 0.0, 1.25);
@@ -295,6 +347,72 @@ object BodyVfxRenderer {
                         paint.color = Color.argb((alphaBase * 0.9f).roundToInt(), 255, 250, 255)
                         canvas.drawPath(p, paint)
                     }
+                }
+            }
+
+            BodyVfxType.HYPNO_SPIRAL_ELECTRIC, BodyVfxType.HYPNO_VORTEX_PORTAL -> {
+                paint.style = Paint.Style.STROKE
+                paint.strokeCap = Paint.Cap.ROUND
+                val arms = if (config.bodyVfx == BodyVfxType.HYPNO_SPIRAL_ELECTRIC) 5 else 6
+                val maxR = minDim * 0.78f
+                for (arm in 0 until arms) {
+                    val baseAng = (arm.toFloat() / arms) * (2.0 * PI).toFloat() + t * 2.2f
+                    val p = Path()
+                    for (s in 0..44) {
+                        val f = s / 44f
+                        val rad = f * maxR
+                        val ang = baseAng + f * 6.8f
+                        val px = cx + rad * cos(ang)
+                        val py = cy + rad * sin(ang)
+                        if (s == 0) p.moveTo(px, py) else p.lineTo(px, py)
+                    }
+                    paint.strokeWidth = max(10f, minDim * 0.036f)
+                    paint.color = Color.argb((alphaBase * 0.42f).roundToInt(), r, g, b)
+                    canvas.drawPath(p, paint)
+                    paint.strokeWidth = max(3f, minDim * 0.011f)
+                    paint.color = Color.argb((alphaBase * 0.92f).roundToInt(), 255, 248, 255)
+                    canvas.drawPath(p, paint)
+                }
+            }
+
+            BodyVfxType.HYPNO_HEART_TUNNEL -> {
+                paint.style = Paint.Style.STROKE
+                paint.strokeJoin = Paint.Join.ROUND
+                for (ring in 0..3) {
+                    val phase = ((ring * 0.25f + t * 0.45f) % 1f + 1f) % 1f
+                    val size = (0.14f + phase * 0.56f) * minDim
+                    val path = Path()
+                    for (i in 0..56) {
+                        val ang = (i.toFloat() / 56f) * (2.0 * PI).toFloat()
+                        val hx = 16f * sin(ang) * sin(ang) * sin(ang)
+                        val hy = -(13f * cos(ang) - 5f * cos(2f * ang) - 2f * cos(3f * ang) - cos(4f * ang))
+                        val px = cx + (hx / 16f) * size
+                        val py = cy + (hy / 16f) * size
+                        if (i == 0) path.moveTo(px, py) else path.lineTo(px, py)
+                    }
+                    path.close()
+                    val fade = sin(phase * PI).toFloat().coerceIn(0.15f, 1f)
+                    paint.strokeWidth = max(9f, minDim * 0.03f)
+                    paint.color = Color.argb((alphaBase * 0.45f * fade).roundToInt(), r, g, b)
+                    canvas.drawPath(path, paint)
+                    paint.strokeWidth = max(2.5f, minDim * 0.009f)
+                    paint.color = Color.argb((alphaBase * 0.92f * fade).roundToInt(), 255, 245, 255)
+                    canvas.drawPath(path, paint)
+                }
+            }
+
+            BodyVfxType.HYPNO_PULSE_RINGS -> {
+                paint.style = Paint.Style.STROKE
+                for (ring in 0..4) {
+                    val phase = ((ring * 0.2f + t * 0.52f) % 1f + 1f) % 1f
+                    val rad = (0.08f + phase * 0.68f) * minDim
+                    val fade = sin(phase * PI).toFloat().coerceIn(0.2f, 1f)
+                    paint.strokeWidth = max(9f, minDim * 0.03f)
+                    paint.color = Color.argb((alphaBase * 0.45f * fade).roundToInt(), r, g, b)
+                    canvas.drawCircle(cx, cy, rad, paint)
+                    paint.strokeWidth = max(2.5f, minDim * 0.009f)
+                    paint.color = Color.argb((alphaBase * 0.92f * fade).roundToInt(), 255, 248, 255)
+                    canvas.drawCircle(cx, cy, rad, paint)
                 }
             }
 

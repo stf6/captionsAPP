@@ -99,9 +99,10 @@ fun EditorScreen(viewModel: EditorViewModel = viewModel()) {
     var isPreviewPlaying by remember { mutableStateOf(false) }
     var galleryPickerMode by remember { mutableStateOf<GalleryPickerMode?>(null) }
 
-    // Filmora Mobile Studio bottom tool drawer state
+    // Filmora Mobile Studio bottom tool drawer state + Tablet Inspector quick-open trigger
     var activeFilmoraTool by remember { mutableStateOf<FilmoraTool?>(null) }
     var textDrawerSubTab by remember { mutableStateOf(TextDrawerSubTab.SCRIPT) }
+    var tabletInspectorRequest by remember { mutableStateOf<Pair<String, Int>?>(null) }
 
     val snackbarHostState = remember { SnackbarHostState() }
 
@@ -200,28 +201,30 @@ fun EditorScreen(viewModel: EditorViewModel = viewModel()) {
             }
 
             if (isWideTablet) {
-                // Wide Tablet 3-Pane Studio + Horizontal Filmstrip Timeline beneath Preview
-                Row(
+                // Pro Tablet NLE Layout:
+                // Top: 3-Pane Workspace (Clips left | Clean Filmora Preview center | Collapsible Tool-Button Inspector right)
+                // Bottom: Full-Width Multi-Track Horizontal Filmstrip Timeline with generous breathing room
+                Column(
                     modifier = Modifier.fillMaxSize(),
-                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    ClipsPanel(
-                        state = state,
-                        segments = timelinePlan.segments,
-                        activeClipId = activeClipId,
-                        viewModel = viewModel,
-                        onPickVideos = { galleryPickerMode = GalleryPickerMode.MULTI_CLIPS },
+                    Row(
                         modifier = Modifier
-                            .width(320.dp)
-                            .fillMaxHeight()
-                    )
-
-                    Column(
-                        modifier = Modifier
-                            .weight(1f)
-                            .fillMaxHeight(),
-                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                            .fillMaxWidth()
+                            .weight(1f),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
+                        ClipsPanel(
+                            state = state,
+                            segments = timelinePlan.segments,
+                            activeClipId = activeClipId,
+                            viewModel = viewModel,
+                            onPickVideos = { galleryPickerMode = GalleryPickerMode.MULTI_CLIPS },
+                            modifier = Modifier
+                                .width(296.dp)
+                                .fillMaxHeight()
+                        )
+
                         PreviewPanel(
                             state = state,
                             plan = timelinePlan,
@@ -241,43 +244,52 @@ fun EditorScreen(viewModel: EditorViewModel = viewModel()) {
                             onResetCaptionPosition = { viewModel.resetCaptionPosition() },
                             onSelectExportQuality = { viewModel.setExportQuality(it) },
                             onKeepAudioChanged = { viewModel.setKeepClipAudio(it) },
+                            compactFilmoraMode = true,
                             onCurrentTimeChanged = { playbackTimeMs = it },
                             modifier = Modifier
-                                .fillMaxWidth()
                                 .weight(1f)
+                                .fillMaxHeight()
                         )
 
-                        FilmstripTimelineBar(
+                        InspectorPanel(
                             state = state,
-                            plan = timelinePlan,
-                            currentTimeMs = playbackTimeMs,
-                            isPlaying = isPreviewPlaying,
-                            activeClipId = activeClipId,
-                            onScrubTimeMs = { viewModel.requestSeekTo(it) },
-                            onAddClipsClick = { galleryPickerMode = GalleryPickerMode.MULTI_CLIPS },
-                            onClipTap = { entry, _ -> viewModel.requestSeekTo(entry.startTimeMs) },
-                            onTextTrackClick = { viewModel.requestSeekTo(playbackTimeMs) },
-                            onAudioTrackClick = { audioPickerLauncher.launch(arrayOf("audio/*")) },
-                            onToggleClipAudio = { viewModel.setKeepClipAudio(!state.exportConfig.keepClipAudio) },
-                            compactHeight = true,
+                            words = timelinePlan.words,
+                            segmentCount = activeSegCount,
+                            viewModel = viewModel,
+                            onPickCustomFont = { fontPickerLauncher.launch(arrayOf("*/*")) },
+                            onPickCustomAudio = { audioPickerLauncher.launch(arrayOf("audio/*")) },
+                            onPickVoiceAudio = { voiceAudioPickerLauncher.launch(arrayOf("audio/*")) },
+                            onPickVoiceVideo = { galleryPickerMode = GalleryPickerMode.VOICE_VIDEO },
+                            externalOpenSectionRequest = tabletInspectorRequest,
                             modifier = Modifier
-                                .fillMaxWidth()
-                                .height(146.dp)
+                                .width(342.dp)
+                                .fillMaxHeight()
                         )
                     }
 
-                    InspectorPanel(
+                    FilmstripTimelineBar(
                         state = state,
-                        words = timelinePlan.words,
-                        segmentCount = activeSegCount,
-                        viewModel = viewModel,
-                        onPickCustomFont = { fontPickerLauncher.launch(arrayOf("*/*")) },
-                        onPickCustomAudio = { audioPickerLauncher.launch(arrayOf("audio/*")) },
-                        onPickVoiceAudio = { voiceAudioPickerLauncher.launch(arrayOf("audio/*")) },
-                        onPickVoiceVideo = { galleryPickerMode = GalleryPickerMode.VOICE_VIDEO },
+                        plan = timelinePlan,
+                        currentTimeMs = playbackTimeMs,
+                        isPlaying = isPreviewPlaying,
+                        activeClipId = activeClipId,
+                        onScrubTimeMs = { viewModel.requestSeekTo(it) },
+                        onAddClipsClick = { galleryPickerMode = GalleryPickerMode.MULTI_CLIPS },
+                        onClipTap = { entry, _ -> viewModel.requestSeekTo(entry.startTimeMs) },
+                        onTextTrackClick = {
+                            val seq = (tabletInspectorRequest?.second ?: 0) + 1
+                            tabletInspectorRequest = "script" to seq
+                        },
+                        onAudioTrackClick = {
+                            val seq = (tabletInspectorRequest?.second ?: 0) + 1
+                            val target = if (state.voice.sourceUri != null) "voice_ai" else "audio"
+                            tabletInspectorRequest = target to seq
+                        },
+                        onToggleClipAudio = { viewModel.setKeepClipAudio(!state.exportConfig.keepClipAudio) },
+                        compactHeight = false,
                         modifier = Modifier
-                            .width(344.dp)
-                            .fillMaxHeight()
+                            .fillMaxWidth()
+                            .height(178.dp)
                     )
                 }
             } else {

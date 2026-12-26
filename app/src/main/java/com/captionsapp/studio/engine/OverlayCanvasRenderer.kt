@@ -2,6 +2,7 @@ package com.captionsapp.studio.engine
 
 import android.content.Context
 import android.graphics.Bitmap
+import android.graphics.BlurMaskFilter
 import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.LinearGradient
@@ -589,29 +590,31 @@ object OverlayCanvasRenderer {
             canvas.scale(totalScale, totalScale)
         }
 
-        // Back-layer decorative glow for LUMINESCENT & LOVE_HEARTS
-        if (captionStyle.designStyle == TextDesignStyle.LUMINESCENT) {
-            val mistRx = max(fontSize * 1.4f, maxVisualLineW * 0.68f)
-            val mistRy = max(fontSize * 0.9f, totalTextHeight * 0.85f)
+        // Subtle ambient atmospheric backlight behind NEON and LUMINESCENT blocks (soft horizontal bloom, never boxy)
+        if (captionStyle.designStyle == TextDesignStyle.LUMINESCENT || captionStyle.designStyle == TextDesignStyle.NEON) {
+            val isNeon = captionStyle.designStyle == TextDesignStyle.NEON
+            val mistRx = max(fontSize * 1.6f, maxVisualLineW * 0.78f)
+            val mistRy = max(fontSize * 0.85f, totalTextHeight * 0.78f)
             val mistR = max(mistRx, mistRy)
             val mistColor = if (accentColorArgb == COLOR_WHITE_ARGB) 0xFFAEDDFF.toInt() else accentColorArgb
-            val pulse = 0.88f + 0.12f * sin(globalTimeSec * 2.6f)
+            val pulse = if (isNeon) 1f else (0.86f + 0.14f * sin(globalTimeSec * 2.4f))
+            val peakAlpha = (if (isNeon) (0.14f + 0.14f * intensity) else (0.16f + 0.14f * intensity)) * pulse * blockAlpha
             val mistPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
                 shader = RadialGradient(
                     0f,
                     0f,
                     mistR,
                     intArrayOf(
-                        multiplyAlpha(mistColor, (0.28f + 0.24f * intensity) * pulse * blockAlpha),
-                        multiplyAlpha(mistColor, 0.10f * pulse * blockAlpha),
+                        multiplyAlpha(mistColor, peakAlpha),
+                        multiplyAlpha(mistColor, peakAlpha * 0.35f),
                         Color.TRANSPARENT
                     ),
-                    floatArrayOf(0.05f, 0.55f, 1f),
+                    floatArrayOf(0.0f, 0.52f, 1f),
                     Shader.TileMode.CLAMP
                 )
             }
             canvas.save()
-            canvas.scale(1f, (mistRy / mistR).coerceIn(0.42f, 1f))
+            canvas.scale(1f, (mistRy / mistR).coerceIn(0.36f, 0.85f))
             canvas.drawCircle(0f, 0f, mistR, mistPaint)
             canvas.restore()
         }
@@ -720,6 +723,7 @@ object OverlayCanvasRenderer {
 
                     textPaint.typeface = if (mw.italic) italicTypeface else regularTypeface
                     textPaint.shader = null
+                    textPaint.maskFilter = null
                     textPaint.clearShadowLayer()
 
                     var boxAdjustedTextColor = baseColor
@@ -746,10 +750,12 @@ object OverlayCanvasRenderer {
 
                     if (effectiveAnim == TextAnimationType.BLUR_REVEAL && blurRevealProgress < 0.96f) {
                         val softness = 1f - blurRevealProgress
-                        textPaint.style = Paint.Style.STROKE
-                        textPaint.strokeWidth = fontSize * (0.28f * softness)
-                        textPaint.color = multiplyAlpha(baseColor, 0.36f * softness * wordAlpha)
+                        val blurRad = (fontSize * 0.24f * softness).coerceIn(1.5f, 48f)
+                        textPaint.style = Paint.Style.FILL
+                        textPaint.maskFilter = BlurMaskFilter(blurRad, BlurMaskFilter.Blur.NORMAL)
+                        textPaint.color = multiplyAlpha(baseColor, 0.55f * softness * wordAlpha)
                         canvas.drawText(wordText, x, drawBaselineY, textPaint)
+                        textPaint.maskFilter = null
                     }
 
                     when (captionStyle.designStyle) {
@@ -789,24 +795,32 @@ object OverlayCanvasRenderer {
                         }
 
                         TextDesignStyle.NEON -> {
+                            // True multi-pass Gaussian Neon Bloom (Filmora 'WINTER' / 'Glow Title' look)
                             val glowColor = if (baseColor == COLOR_WHITE_ARGB) accentColorArgb else baseColor
-                            textPaint.style = Paint.Style.STROKE
-                            textPaint.strokeWidth = max(4f, fontSize * (0.16f + 0.16f * intensity))
-                            textPaint.color = multiplyAlpha(glowColor, 0.28f * wordAlpha)
-                            canvas.drawText(wordText, x, drawBaselineY, textPaint)
+                            val outerRad = (fontSize * (0.24f + 0.26f * intensity)).coerceIn(3f, 68f)
+                            val midRad = (fontSize * (0.10f + 0.10f * intensity)).coerceIn(2f, 32f)
+                            val tightRad = (fontSize * (0.032f + 0.025f * intensity)).coerceIn(1f, 12f)
 
-                            textPaint.strokeWidth = max(2f, fontSize * (0.075f + 0.065f * intensity))
-                            textPaint.color = multiplyAlpha(glowColor, 0.62f * wordAlpha)
-                            canvas.drawText(wordText, x, drawBaselineY, textPaint)
-
+                            // Pass 1: Wide lush atmospheric bloom (drawn twice for rich neon falloff)
                             textPaint.style = Paint.Style.FILL
-                            textPaint.setShadowLayer(
-                                max(5f, (22f + 24f * intensity) * scaleFactor),
-                                0f,
-                                0f,
-                                multiplyAlpha(glowColor, 0.96f * wordAlpha)
-                            )
-                            val coreColor = if (baseColor == COLOR_WHITE_ARGB) Color.WHITE else blendTowardWhite(baseColor, 0.56f)
+                            textPaint.maskFilter = BlurMaskFilter(outerRad, BlurMaskFilter.Blur.NORMAL)
+                            textPaint.color = multiplyAlpha(glowColor, (0.48f + 0.26f * intensity) * wordAlpha)
+                            canvas.drawText(wordText, x, drawBaselineY, textPaint)
+                            canvas.drawText(wordText, x, drawBaselineY, textPaint)
+
+                            // Pass 2: Medium saturated neon halo
+                            textPaint.maskFilter = BlurMaskFilter(midRad, BlurMaskFilter.Blur.NORMAL)
+                            textPaint.color = multiplyAlpha(blendTowardWhite(glowColor, 0.18f), 0.90f * wordAlpha)
+                            canvas.drawText(wordText, x, drawBaselineY, textPaint)
+
+                            // Pass 3: Tight bright inner plasma rim
+                            textPaint.maskFilter = BlurMaskFilter(tightRad, BlurMaskFilter.Blur.NORMAL)
+                            textPaint.color = multiplyAlpha(blendTowardWhite(glowColor, 0.58f), 0.95f * wordAlpha)
+                            canvas.drawText(wordText, x, drawBaselineY, textPaint)
+
+                            // Pass 4: Razor-sharp blinding white/tinted hot core
+                            textPaint.maskFilter = null
+                            val coreColor = if (baseColor == COLOR_WHITE_ARGB) Color.WHITE else blendTowardWhite(baseColor, 0.82f)
                             textPaint.color = multiplyAlpha(coreColor, wordAlpha)
                             canvas.drawText(wordText, x, drawBaselineY, textPaint)
                         }
@@ -939,23 +953,33 @@ object OverlayCanvasRenderer {
                         }
 
                         TextDesignStyle.LUMINESCENT -> {
-                            // Ethereal soft luminous mist halo + pearlescent core
+                            // True Ethereal Gaussian Mist Bloom + crisp pearlescent core
                             val glowTint = if (baseColor == COLOR_WHITE_ARGB) accentColorArgb else baseColor
-                            val pulse = 0.85f + 0.15f * sin(globalTimeSec * 3.1f + mw.positionInSegment)
+                            val pulse = 0.82f + 0.18f * sin(globalTimeSec * 2.8f + mw.positionInSegment * 0.7f)
+                            val mistRad = (fontSize * (0.28f + 0.26f * intensity)).coerceIn(4f, 72f)
+                            val innerRad = (fontSize * (0.09f + 0.09f * intensity)).coerceIn(2f, 28f)
 
-                            textPaint.style = Paint.Style.STROKE
-                            textPaint.strokeWidth = max(4f, fontSize * (0.18f + 0.14f * intensity))
-                            textPaint.color = multiplyAlpha(glowTint, 0.20f * pulse * wordAlpha)
+                            // Pass 1: Wide dreamy Gaussian mist halo
+                            textPaint.style = Paint.Style.FILL
+                            textPaint.maskFilter = BlurMaskFilter(mistRad, BlurMaskFilter.Blur.NORMAL)
+                            textPaint.color = multiplyAlpha(blendTowardWhite(glowTint, 0.28f), (0.44f + 0.22f * intensity) * pulse * wordAlpha)
+                            canvas.drawText(wordText, x, drawBaselineY, textPaint)
                             canvas.drawText(wordText, x, drawBaselineY, textPaint)
 
-                            textPaint.style = Paint.Style.FILL
+                            // Pass 2: Soft inner luminous shimmer
+                            textPaint.maskFilter = BlurMaskFilter(innerRad, BlurMaskFilter.Blur.NORMAL)
+                            textPaint.color = multiplyAlpha(blendTowardWhite(glowTint, 0.56f), 0.78f * pulse * wordAlpha)
+                            canvas.drawText(wordText, x, drawBaselineY, textPaint)
+
+                            // Pass 3: Crisp luminous pearl core with gentle dark depth for serif legibility
+                            textPaint.maskFilter = null
                             textPaint.setShadowLayer(
-                                max(6f, (26f + 22f * intensity) * scaleFactor),
+                                max(2f, 8f * scaleFactor),
                                 0f,
-                                0f,
-                                multiplyAlpha(glowTint, 0.92f * pulse * wordAlpha)
+                                max(1f, 2f * scaleFactor),
+                                Color.argb((88 * wordAlpha).roundToInt().coerceIn(0, 255), 0, 0, 0)
                             )
-                            textPaint.color = multiplyAlpha(blendTowardWhite(baseColor, 0.72f), wordAlpha)
+                            textPaint.color = multiplyAlpha(blendTowardWhite(baseColor, 0.86f), wordAlpha)
                             canvas.drawText(wordText, x, drawBaselineY, textPaint)
                         }
 

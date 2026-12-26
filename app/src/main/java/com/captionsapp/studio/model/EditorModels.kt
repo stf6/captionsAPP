@@ -363,7 +363,11 @@ enum class BodyVfxType(val label: String, val shaderId: Int) {
     BODY_OUTLINE("Luminous Silhouette", 2),
     RADIAL_ENERGY("Radial Energy Pulse", 3),
     GLOW_WINGS("Angel Glow Wings", 4),
-    HEART_AURA("Floating Heart Sparks", 5)
+    HEART_AURA("Floating Heart Sparks", 5),
+    HYPNO_SPIRAL_ELECTRIC("Electric Hypno Spiral", 6),
+    HYPNO_HEART_TUNNEL("Hypno Heart Tunnel", 7),
+    HYPNO_PULSE_RINGS("Electric Hypno Rings", 8),
+    HYPNO_VORTEX_PORTAL("Plasma Vortex Portal", 9)
 }
 
 data class DepthMaskConfig(
@@ -564,6 +568,47 @@ val BUILTIN_STYLE_PRESETS: List<StylePreset> = listOf(
         transitionType = TransitionType.PINK_FLASH,
         transitionDurationMs = 150L,
         ambientPreset = AmbientPreset.NONE,
+        ambientVolume = 42f,
+        ambientFadeEdges = true
+    ),
+    StylePreset(
+        id = "builtin_electric_hypno_depth",
+        name = "Electric Hypno Depth",
+        isBuiltIn = true,
+        accentColorArgb = 0xFF47F0FF.toInt(),
+        splitMode = SplitMode.ONE,
+        textCase = TextCaseMode.UPPER,
+        style = CaptionStyle(
+            fontId = "system_sans",
+            isBold = true,
+            isItalic = true,
+            fontSizePx = 152f,
+            posXPercent = 50f,
+            posYPercent = 38f,
+            shadowStrength = 40f,
+            letterSpacingEm = 0.02f,
+            popAnim = false,
+            dimBackground = false,
+            designStyle = TextDesignStyle.NEON,
+            animationType = TextAnimationType.BLUR_REVEAL,
+            designIntensity = 86f
+        ),
+        focus = FocusPointConfig(enabled = false),
+        hypno = HypnoOverlayConfig(type = HypnoOverlayType.NONE),
+        depth = DepthMaskConfig(
+            enabled = true,
+            textBehindPerson = true,
+            hypnoBehindPerson = true,
+            bodyVfx = BodyVfxType.HYPNO_SPIRAL_ELECTRIC,
+            vfxOpacity = 92f,
+            vfxSpeed = 1.0f,
+            vfxColorArgb = 0xFFFF4FD8.toInt(),
+            maskThreshold = 0.52f,
+            edgeSoftness = 0.14f
+        ),
+        transitionType = TransitionType.PINK_FLASH,
+        transitionDurationMs = 150L,
+        ambientPreset = AmbientPreset.THETA_6HZ,
         ambientVolume = 42f,
         ambientFadeEdges = true
     ),
