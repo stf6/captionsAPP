@@ -12,8 +12,8 @@ android {
         applicationId = "com.captionsapp.studio"
         minSdk = 26
         targetSdk = 35
-        versionCode = 4
-        versionName = "0.2.1-clipfix"
+        versionCode = 5
+        versionName = "0.3.0-phase2"
     }
 
     buildTypes {

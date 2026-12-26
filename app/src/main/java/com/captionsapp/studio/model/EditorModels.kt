@@ -71,6 +71,51 @@ enum class PaintMode {
     BRUSH
 }
 
+enum class HypnoOverlayType(val label: String, val shaderId: Int) {
+    NONE("None", 0),
+    SPIRAL("Hypno Spiral", 1),
+    RINGS("Pulse Rings", 2),
+    VORTEX("Vortex Tunnel", 3),
+    MANDALA("Sacred Mandala", 4),
+    AURA("Dreamy Aura", 5)
+}
+
+enum class HypnoBlendMode(val label: String, val shaderId: Int) {
+    SCREEN("Screen (Glow)", 0),
+    OVERLAY("Overlay", 1),
+    SOFT_LIGHT("Soft Light", 2),
+    LIGHTEN("Lighten", 3),
+    NORMAL("Normal", 4)
+}
+
+data class HypnoOverlayConfig(
+    val type: HypnoOverlayType = HypnoOverlayType.NONE,
+    val blendMode: HypnoBlendMode = HypnoBlendMode.SCREEN,
+    val opacity: Float = 36f,
+    val speed: Float = 1.0f,
+    val density: Int = 6,
+    val colorArgb: Int = COLOR_PINK_ARGB,
+    val reverse: Boolean = false
+)
+
+enum class AmbientPreset(val label: String) {
+    NONE("None (Silent)"),
+    PAD_432("432Hz Pad"),
+    THETA_6HZ("Theta 6Hz Binaural"),
+    ALPHA_10HZ("Alpha 10Hz Focus"),
+    CRYSTAL_BOWLS("Crystal Bowls"),
+    PINK_RAIN("Pink Rain & Drone"),
+    CUSTOM("Custom Audio")
+}
+
+data class AmbientAudioConfig(
+    val preset: AmbientPreset = AmbientPreset.NONE,
+    val volume: Float = 45f,
+    val fadeEdges: Boolean = true,
+    val customUri: Uri? = null,
+    val customDisplayName: String = ""
+)
+
 data class FontOption(
     val id: String,
     val displayName: String,
@@ -184,6 +229,8 @@ data class EditorUiState(
     val globalTrimEnabled: Boolean = true,
     val globalTrimMs: Long = 1000L,
     val loopClipsToCaptions: Boolean = true,
+    val autoOptimizeClips: Boolean = true,
+    val backgroundOptimizeStatus: String = "",
     val aspectRatio: AspectRatioOption = AspectRatioOption.R9_16,
     val transitionType: TransitionType = TransitionType.NONE,
     val transitionDurationMs: Long = 180L,
@@ -196,6 +243,10 @@ data class EditorUiState(
     val brushColorArgb: Int = COLOR_PINK_ARGB,
     val style: CaptionStyle = CaptionStyle(),
     val focus: FocusPointConfig = FocusPointConfig(),
+    val hypno: HypnoOverlayConfig = HypnoOverlayConfig(),
+    val ambient: AmbientAudioConfig = AmbientAudioConfig(),
+    val ambientPreviewUri: Uri? = null,
+    val isAuditioningAudio: Boolean = false,
     val availableFonts: List<FontOption> = BUILTIN_FONTS,
     val exportConfig: ExportConfig = ExportConfig(),
     val exportState: ExportProgressState = ExportProgressState.Idle,
