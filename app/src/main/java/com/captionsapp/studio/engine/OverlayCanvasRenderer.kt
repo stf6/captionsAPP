@@ -476,7 +476,7 @@ object OverlayCanvasRenderer {
             textAlign = Paint.Align.LEFT
         }
 
-        val maxLineWidth = w * 0.84f
+        val maxLineWidth = w * (captionStyle.maxWidthPercent / 100f).coerceIn(0.25f, 0.94f)
         val spaceWidth = measurePaint.measureText(" ")
 
         var longestWordWidth = 0f
@@ -535,10 +535,15 @@ object OverlayCanvasRenderer {
 
         val padBoxX = max(14f * scaleFactor, fontSize * fitScale * 0.24f)
         val padBoxY = max(10f * scaleFactor, fontSize * fitScale * 0.16f)
+        val customBoxHalfW = if (captionStyle.maxWidthPercent < 83.5f) {
+            max(scaledHalfTextW + padBoxX, maxLineWidth * 0.5f)
+        } else {
+            scaledHalfTextW + padBoxX
+        }
         val reportedBounds = CaptionBounds(
-            left = centerX - scaledHalfTextW - padBoxX,
+            left = centerX - customBoxHalfW,
             top = centerY - scaledHalfTextH - padBoxY,
-            right = centerX + scaledHalfTextW + padBoxX,
+            right = centerX + customBoxHalfW,
             bottom = centerY + scaledHalfTextH + padBoxY
         )
 

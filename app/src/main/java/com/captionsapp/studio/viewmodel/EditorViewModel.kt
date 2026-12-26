@@ -18,7 +18,9 @@ import com.captionsapp.studio.engine.FontManager
 import com.captionsapp.studio.engine.PresetStore
 import com.captionsapp.studio.engine.VideoExporter
 import com.captionsapp.studio.engine.VoiceTranscriber
+import androidx.compose.ui.graphics.Color
 import com.captionsapp.studio.model.AmbientPreset
+import com.captionsapp.studio.ui.theme.AppAccentState
 import com.captionsapp.studio.model.BodyVfxType
 import com.captionsapp.studio.model.AspectRatioOption
 import com.captionsapp.studio.model.BUILTIN_FONTS
@@ -121,6 +123,7 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
             isBuiltIn = false,
             accentColorArgb = st.accentColorArgb,
             splitMode = st.splitMode,
+            wordsPerClip = st.wordsPerClip,
             textCase = st.textCase,
             style = st.style,
             focus = st.focus,
@@ -143,6 +146,10 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
                 val restored = PresetStore.loadLastStyle(app)
                 Triple(fonts, presets, restored)
             }
+            val savedAppAccent = withContext(Dispatchers.IO) {
+                PresetStore.loadAppAccentArgb(app)
+            }
+            AppAccentState = Color(savedAppAccent)
             val voiceModelReady = withContext(Dispatchers.IO) {
                 VoiceTranscriber.isModelReady(app)
             }
@@ -154,6 +161,7 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
                 val base = st.copy(
                     availableFonts = allFonts,
                     savedPresets = allPresets,
+                    appAccentArgb = savedAppAccent,
                     voice = st.voice.copy(modelReady = voiceModelReady)
                 )
                 if (lastStyle != null) {
@@ -169,6 +177,7 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
                         accentColorArgb = snap.accentColorArgb,
                         brushColorArgb = snap.accentColorArgb,
                         splitMode = snap.splitMode,
+                        wordsPerClip = snap.wordsPerClip.coerceIn(1, 12),
                         textCase = snap.textCase,
                         style = snap.style.copy(fontId = resolvedFontId),
                         focus = snap.focus,
@@ -574,6 +583,7 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
                 accentColorArgb = preset.accentColorArgb,
                 brushColorArgb = preset.accentColorArgb,
                 splitMode = preset.splitMode,
+                wordsPerClip = if (preset.splitMode == SplitMode.LINES) st.wordsPerClip else preset.wordsPerClip.coerceIn(1, 12),
                 textCase = preset.textCase,
                 style = preset.style.copy(fontId = resolvedFontId),
                 focus = preset.focus,
@@ -1656,8 +1666,56 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
         _uiState.update { it.copy(captionText = text) }
     }
 
+    fun setAppAccentColor(argb: Int) {
+        AppAccentState = Color(argb)
+        PresetStore.saveAppAccentArgb(getApplication<Application>(), argb)
+        _uiState.update { it.copy(appAccentArgb = argb) }
+    }
+
     fun setSplitMode(mode: SplitMode) {
-        _uiState.update { it.copy(splitMode = mode, activePresetId = null) }
+        _uiState.update { st ->
+            val nextCount = if (mode == SplitMode.LINES) st.wordsPerClip else mode.wordsPerClip.coerceIn(1, 12)
+            st.copy(splitMode = mode, wordsPerClip = nextCount, activePresetId = null)
+        }
+    }
+
+    fun setWordsPerClip(count: Int) {
+        val clamped = count.coerceIn(1, 12)
+        val mapped = when (clamped) {
+            1 -> SplitMode.ONE
+            2 -> SplitMode.TWO
+            3 -> SplitMode.THREE
+            4 -> SplitMode.FOUR
+            else -> SplitMode.ONE
+        }
+        _uiState.update { it.copy(splitMode = mapped, wordsPerClip = clamped, activePresetId = null) }
+    }
+
+    fun setSplitByLineBreak(enabled: Boolean) {
+        _uiState.update { st ->
+            if (enabled) {
+                st.copy(splitMode = SplitMode.LINES, activePresetId = null)
+            } else {
+                val clamped = st.wordsPerClip.coerceIn(1, 12)
+                val mapped = when (clamped) {
+                    1 -> SplitMode.ONE
+                    2 -> SplitMode.TWO
+                    3 -> SplitMode.THREE
+                    4 -> SplitMode.FOUR
+                    else -> SplitMode.ONE
+                }
+                st.copy(splitMode = mapped, wordsPerClip = clamped, activePresetId = null)
+            }
+        }
+    }
+
+    fun updateCaptionMaxWidth(percent: Float) {
+        _uiState.update {
+            it.copy(
+                style = it.style.copy(maxWidthPercent = percent.coerceIn(25f, 94f)),
+                activePresetId = null
+            )
+        }
     }
 
     fun setTextCase(mode: TextCaseMode) {

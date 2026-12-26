@@ -295,21 +295,71 @@ fun InspectorPanel(
                     )
 
                     Text("Words per caption", color = TextMuted, fontSize = 11.sp)
+                    val isLineBreakMode = state.splitMode == SplitMode.LINES
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(7.dp))
+                                .background(if (!isLineBreakMode) PinkAccent.copy(alpha = 0.2f) else BgDark)
+                                .border(1.dp, if (!isLineBreakMode) PinkAccent else BorderDark, RoundedCornerShape(7.dp))
+                                .clickable { if (isLineBreakMode) viewModel.setSplitByLineBreak(false) }
+                                .padding(horizontal = 6.dp, vertical = 4.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(20.dp)
+                                    .clip(RoundedCornerShape(5.dp))
+                                    .background(BgDark)
+                                    .border(1.dp, BorderDark, RoundedCornerShape(5.dp))
+                                    .clickable { viewModel.setWordsPerClip(state.wordsPerClip - 1) },
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Text("-", color = TextPrimary, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                            }
+                            Text(
+                                text = "${state.wordsPerClip} / clip",
+                                color = if (!isLineBreakMode) PinkAccent else TextMuted,
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.Bold
+                            )
+                            Box(
+                                modifier = Modifier
+                                    .size(20.dp)
+                                    .clip(RoundedCornerShape(5.dp))
+                                    .background(BgDark)
+                                    .border(1.dp, BorderDark, RoundedCornerShape(5.dp))
+                                    .clickable { viewModel.setWordsPerClip(state.wordsPerClip + 1) },
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Text("+", color = TextPrimary, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                            }
+                        }
+
+                        SelectablePill(
+                            label = "By line break (↵)",
+                            selected = isLineBreakMode,
+                            onClick = { viewModel.setSplitByLineBreak(true) }
+                        )
+                    }
+                    if (isLineBreakMode) {
+                        Text(
+                            text = "Press Enter in the caption box above to start the next caption.",
+                            color = PinkAccent.copy(alpha = 0.9f),
+                            fontSize = 10.sp
+                        )
+                    }
+
+                    Text("Casing", color = TextMuted, fontSize = 11.sp)
                     FlowRow(
                         horizontalArrangement = Arrangement.spacedBy(6.dp),
                         verticalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
-                        SplitMode.entries.forEach { mode ->
-                            SelectablePill(
-                                label = mode.label,
-                                selected = state.splitMode == mode,
-                                onClick = { viewModel.setSplitMode(mode) }
-                            )
-                        }
-                    }
-
-                    Text("Casing", color = TextMuted, fontSize = 11.sp)
-                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                         TextCaseMode.entries.forEach { cMode ->
                             SelectablePill(
                                 label = cMode.label,
@@ -1312,6 +1362,14 @@ fun InspectorPanel(
                         value = state.style.shadowStrength,
                         range = 0f..100f,
                         onValueChange = { viewModel.setShadowStrength(it) }
+                    )
+
+                    LabeledSlider(
+                        label = "Caption Box Width (Line Wrap)",
+                        valueText = "${state.style.maxWidthPercent.roundToInt()}%",
+                        value = state.style.maxWidthPercent,
+                        range = 25f..94f,
+                        onValueChange = { viewModel.updateCaptionMaxWidth(it) }
                     )
 
                     LabeledSlider(

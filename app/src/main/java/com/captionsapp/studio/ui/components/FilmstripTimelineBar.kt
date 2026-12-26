@@ -6,6 +6,8 @@ import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -41,10 +43,9 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
-import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
-import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -52,6 +53,7 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
@@ -70,8 +72,6 @@ import com.captionsapp.studio.ui.theme.PinkAccent
 import com.captionsapp.studio.ui.theme.PurpleAccent
 import com.captionsapp.studio.ui.theme.TextMuted
 import com.captionsapp.studio.ui.theme.TextPrimary
-import kotlinx.coroutines.flow.collectLatest
-import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlin.math.abs
 import kotlin.math.ceil
 import kotlin.math.max
@@ -102,13 +102,6 @@ private fun formatTimelinePrecise(ms: Long): String {
     return "%02d:%02d.%d".format(mins, secs, tenths)
 }
 
-// Filmora-style Center-Playhead Horizontal Multi-Track Filmstrip Timeline:
-// - Fixed white vertical center playhead
-// - Time ruler (00:00, 00:01, ...) + zoom controls
-// - Track 1: Video Filmstrip with tiled thumbnails + white '+' add clips button
-// - Track 2: Live Caption / Text pills synced to clips or Whisper voice timestamps
-// - Track 3: Audio / Voiceover & Meditative Ambient waveform bar
-// - Left rail: Mute/Unmute clip audio + quick track icons
 @Composable
 fun FilmstripTimelineBar(
     state: EditorUiState,
@@ -126,50 +119,18 @@ fun FilmstripTimelineBar(
     compactHeight: Boolean = false
 ) {
     val density = LocalDensity.current
-    var dpPerSec by remember { mutableFloatStateOf(if (compactHeight) 74f else 88f) }
+    var dpPerSec by remember { mutableFloatStateOf(if (compactHeight) 74f else 92f) }
     val pxPerSec = with(density) { dpPerSec.dp.toPx() }.coerceAtLeast(1f)
     val scrollState = rememberScrollState()
-    var isSyncingProgrammatically by remember { mutableStateOf(false) }
 
     val totalDurationMs = plan.totalDurationMs.coerceAtLeast(0L)
-    val timelineContentWidthDp: Dp = if (totalDurationMs > 0L) {
-        ((totalDurationMs / 1000f) * dpPerSec).dp.coerceAtLeast(140.dp)
-    } else {
-        220.dp
-    }
-
-    // Programmatically glide the filmstrip to match playback or external seek
-    LaunchedEffect(currentTimeMs, isPlaying, dpPerSec, totalDurationMs) {
-        if (totalDurationMs <= 0L) return@LaunchedEffect
-        if (scrollState.isScrollInProgress && !isPlaying) return@LaunchedEffect
-        val targetPx = ((currentTimeMs / 1000f) * pxPerSec).roundToInt().coerceIn(0, scrollState.maxValue)
-        if (abs(scrollState.value - targetPx) >= 2) {
-            isSyncingProgrammatically = true
-            try {
-                scrollState.scrollTo(targetPx)
-            } finally {
-                isSyncingProgrammatically = false
-            }
-        }
-    }
-
-    // User horizontal drag scrubs live preview smoothly
-    LaunchedEffect(scrollState, pxPerSec, totalDurationMs) {
-        snapshotFlow { scrollState.value to scrollState.isScrollInProgress }
-            .distinctUntilChanged()
-            .collectLatest { (scrollPx, inProgress) ->
-                if (inProgress && !isSyncingProgrammatically && totalDurationMs > 0L) {
-                    val ms = ((scrollPx.toFloat() / pxPerSec) * 1000f)
-                        .roundToLong()
-                        .coerceIn(0L, max(0L, totalDurationMs - 1L))
-                    onScrubTimeMs(ms)
-                }
-            }
-    }
+    val latestTotalDurationMs by rememberUpdatedState(totalDurationMs)
+    val latestPxPerSec by rememberUpdatedState(pxPerSec)
+    val latestOnScrub by rememberUpdatedState(onScrubTimeMs)
 
     val videoTrackHeight = if (compactHeight) 36.dp else 44.dp
     val subTrackHeight = if (compactHeight) 22.dp else 26.dp
-    val rulerHeight = 20.dp
+    val rulerHeight = 22.dp
 
     Surface(
         modifier = modifier,
@@ -178,7 +139,6 @@ fun FilmstripTimelineBar(
         border = BorderStroke(1.dp, BorderDark)
     ) {
         Column(modifier = Modifier.fillMaxSize()) {
-            // Top Timeline Meta Bar: Timecode on left, mode pill & zoom controls on right
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -235,18 +195,37 @@ fun FilmstripTimelineBar(
                 }
             }
 
-            // Main Timeline Area (Left Mute/Track Rail + Center-Playhead Scrollable Multi-Track Canvas)
             BoxWithConstraints(
                 modifier = Modifier
                     .fillMaxWidth()
                     .weight(1f)
             ) {
                 val railWidth = 42.dp
-                val viewportWidth = (maxWidth - railWidth).coerceAtLeast(120.dp)
-                val halfViewport = viewportWidth / 2f
+                val viewportWidth = (maxWidth - railWidth).coerceAtLeast(140.dp)
+                val viewportPx = with(density) { viewportWidth.toPx() }
+                val startPadDp = 10.dp
+                val startPadPx = with(density) { startPadDp.toPx() }
+
+                val naturalContentWidthDp: Dp = if (totalDurationMs > 0L) {
+                    ((totalDurationMs / 1000f) * dpPerSec).dp + 64.dp
+                } else {
+                    240.dp
+                }
+                val trackCanvasWidthDp: Dp = maxOf(viewportWidth - startPadDp * 2, naturalContentWidthDp)
+                val playheadXdp: Dp = ((currentTimeMs / 1000f) * dpPerSec).dp
+
+                LaunchedEffect(currentTimeMs, isPlaying, dpPerSec) {
+                    if (!isPlaying || totalDurationMs <= 0L) return@LaunchedEffect
+                    val headPx = startPadPx + (currentTimeMs / 1000f) * pxPerSec
+                    val leftEdge = scrollState.value.toFloat()
+                    val rightEdge = leftEdge + viewportPx
+                    if (headPx > rightEdge - viewportPx * 0.18f || headPx < leftEdge) {
+                        val target = (headPx - viewportPx * 0.25f).roundToInt().coerceIn(0, scrollState.maxValue)
+                        scrollState.scrollTo(target)
+                    }
+                }
 
                 Row(modifier = Modifier.fillMaxSize()) {
-                    // Left Quick Controls Rail (Mute Clip Audio + Track Icons)
                     Column(
                         modifier = Modifier
                             .width(railWidth)
@@ -257,7 +236,6 @@ fun FilmstripTimelineBar(
                     ) {
                         Spacer(Modifier.height(rulerHeight + 6.dp))
 
-                        // Clip Audio Mute/Unmute button aligned to Video track
                         Box(
                             modifier = Modifier
                                 .height(videoTrackHeight)
@@ -288,7 +266,6 @@ fun FilmstripTimelineBar(
 
                         Spacer(Modifier.height(6.dp))
 
-                        // Text Track Icon
                         Box(
                             modifier = Modifier
                                 .height(subTrackHeight)
@@ -301,7 +278,6 @@ fun FilmstripTimelineBar(
 
                         Spacer(Modifier.height(5.dp))
 
-                        // Audio / Voice Track Icon
                         Box(
                             modifier = Modifier
                                 .height(subTrackHeight)
@@ -313,29 +289,55 @@ fun FilmstripTimelineBar(
                         }
                     }
 
-                    // Scrollable Multi-Track Viewport + Fixed White Center Playhead
                     Box(
                         modifier = Modifier
                             .width(viewportWidth)
                             .fillMaxHeight()
+                            .horizontalScroll(scrollState)
+                            .padding(horizontal = startPadDp)
                     ) {
                         Column(
                             modifier = Modifier
-                                .fillMaxSize()
-                                .horizontalScroll(scrollState)
-                                .padding(horizontal = halfViewport)
+                                .width(trackCanvasWidthDp)
+                                .fillMaxHeight()
                         ) {
-                            // 1. Time Ruler
-                            TimelineTimeRuler(
-                                totalDurationMs = totalDurationMs,
-                                dpPerSec = dpPerSec,
-                                widthDp = timelineContentWidthDp,
-                                heightDp = rulerHeight
-                            )
+                            Box(
+                                modifier = Modifier
+                                    .width(trackCanvasWidthDp)
+                                    .height(rulerHeight)
+                                    .pointerInput(Unit) {
+                                        detectTapGestures { pos ->
+                                            val totalMs = latestTotalDurationMs
+                                            if (totalMs > 0L) {
+                                                val ms = ((pos.x / latestPxPerSec) * 1000f)
+                                                    .roundToLong()
+                                                    .coerceIn(0L, max(0L, totalMs - 1L))
+                                                latestOnScrub(ms)
+                                            }
+                                        }
+                                    }
+                                    .pointerInput(Unit) {
+                                        detectHorizontalDragGestures { change, _ ->
+                                            val totalMs = latestTotalDurationMs
+                                            if (totalMs > 0L) {
+                                                val ms = ((change.position.x / latestPxPerSec) * 1000f)
+                                                    .roundToLong()
+                                                    .coerceIn(0L, max(0L, totalMs - 1L))
+                                                latestOnScrub(ms)
+                                                change.consume()
+                                            }
+                                        }
+                                    }
+                            ) {
+                                TimelineTimeRuler(
+                                    dpPerSec = dpPerSec,
+                                    widthDp = trackCanvasWidthDp,
+                                    heightDp = rulerHeight
+                                )
+                            }
 
                             Spacer(Modifier.height(6.dp))
 
-                            // 2. Track 1: Video Filmstrip Track + Filmora White '+' Button
                             Row(
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(2.dp)
@@ -343,7 +345,7 @@ fun FilmstripTimelineBar(
                                 if (plan.entries.isEmpty()) {
                                     Box(
                                         modifier = Modifier
-                                            .width(196.dp)
+                                            .width(216.dp)
                                             .height(videoTrackHeight)
                                             .clip(RoundedCornerShape(8.dp))
                                             .background(PanelAlt)
@@ -377,7 +379,6 @@ fun FilmstripTimelineBar(
 
                                     Spacer(Modifier.width(6.dp))
 
-                                    // Filmora-style crisp white '+' Add Clips Button
                                     Box(
                                         modifier = Modifier
                                             .size(width = 34.dp, height = videoTrackHeight)
@@ -398,10 +399,15 @@ fun FilmstripTimelineBar(
 
                             Spacer(Modifier.height(6.dp))
 
-                            // 3. Track 2: Caption / Text Segments Track
+                            val subTrackWidthDp = if (totalDurationMs > 0L) {
+                                ((totalDurationMs / 1000f) * dpPerSec).dp.coerceAtLeast(180.dp)
+                            } else {
+                                216.dp
+                            }
+
                             Box(
                                 modifier = Modifier
-                                    .width(timelineContentWidthDp)
+                                    .width(subTrackWidthDp)
                                     .height(subTrackHeight)
                                     .clickable { onTextTrackClick() }
                             ) {
@@ -491,12 +497,11 @@ fun FilmstripTimelineBar(
 
                             Spacer(Modifier.height(5.dp))
 
-                            // 4. Track 3: Audio / Voiceover & Meditative Ambient Track
                             val hasVoice = state.voice.sourceUri != null
                             val hasAmbient = state.ambient.preset != AmbientPreset.NONE
                             Box(
                                 modifier = Modifier
-                                    .width(timelineContentWidthDp)
+                                    .width(subTrackWidthDp)
                                     .height(subTrackHeight)
                                     .clip(RoundedCornerShape(6.dp))
                                     .background(if (hasVoice || hasAmbient) AudioTrackFill else PanelAlt.copy(alpha = 0.65f))
@@ -509,7 +514,6 @@ fun FilmstripTimelineBar(
                                 contentAlignment = Alignment.CenterStart
                             ) {
                                 if (hasVoice || hasAmbient) {
-                                    // Subtle procedural audio waveform bars
                                     Canvas(modifier = Modifier.fillMaxSize()) {
                                         val step = 7.dp.toPx()
                                         var x = 6f
@@ -560,19 +564,17 @@ fun FilmstripTimelineBar(
                             }
                         }
 
-                        // Fixed Center White Playhead Line (CapCut / Filmora style)
                         Box(
                             modifier = Modifier
-                                .align(Alignment.TopCenter)
+                                .offset(x = playheadXdp)
                                 .fillMaxHeight()
                                 .width(2.dp)
                                 .background(Color.White)
                         )
-                        // Playhead top cap dot
                         Box(
                             modifier = Modifier
-                                .align(Alignment.TopCenter)
-                                .size(7.dp)
+                                .offset(x = playheadXdp - 3.dp)
+                                .size(8.dp)
                                 .clip(CircleShape)
                                 .background(Color.White)
                         )
@@ -585,12 +587,11 @@ fun FilmstripTimelineBar(
 
 @Composable
 private fun TimelineTimeRuler(
-    totalDurationMs: Long,
     dpPerSec: Float,
     widthDp: Dp,
     heightDp: Dp
 ) {
-    val totalSeconds = max(3, ceil(totalDurationMs / 1000.0).toInt() + 1)
+    val totalSeconds = max(3, ceil(widthDp.value / dpPerSec).toInt())
     val labelEverySec = if (dpPerSec < 62f) 2 else 1
 
     Box(
@@ -619,12 +620,12 @@ private fun TimelineTimeRuler(
 
         for (sec in 0..totalSeconds step labelEverySec) {
             val xDp = (sec * dpPerSec).dp
-            if (xDp <= widthDp - 16.dp) {
+            if (xDp <= widthDp - 24.dp) {
                 Text(
                     text = formatTimelineClock(sec * 1000L),
                     color = TextMuted,
                     fontSize = 9.sp,
-                    modifier = Modifier.offset(x = xDp + 2.dp, y = 1.dp)
+                    modifier = Modifier.offset(x = xDp + 2.dp, y = 2.dp)
                 )
             }
         }
@@ -679,7 +680,6 @@ private fun VideoFilmstripTile(
             }
         }
 
-        // Bottom dark scrim for legible clip index & duration
         Box(
             modifier = Modifier
                 .fillMaxWidth()

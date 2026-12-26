@@ -21,9 +21,13 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.systemBarsPadding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.ArrowDropDown
+import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Download
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -72,6 +76,7 @@ import com.captionsapp.studio.ui.components.InspectorPanel
 import com.captionsapp.studio.ui.components.InspectorSectionFilter
 import com.captionsapp.studio.ui.components.PreviewPanel
 import com.captionsapp.studio.ui.components.TextDrawerSubTab
+import com.captionsapp.studio.ui.theme.APP_ACCENT_PRESETS
 import com.captionsapp.studio.ui.theme.BgDark
 import com.captionsapp.studio.ui.theme.BorderDark
 import com.captionsapp.studio.ui.theme.DangerRed
@@ -114,6 +119,7 @@ fun EditorScreen(viewModel: EditorViewModel = viewModel()) {
         state.exportConfig.keepClipAudio,
         state.captionText,
         state.splitMode,
+        state.wordsPerClip,
         state.textCase,
         state.wordColors,
         state.accentColorArgb,
@@ -171,9 +177,11 @@ fun EditorScreen(viewModel: EditorViewModel = viewModel()) {
             EditorTopBar(
                 aspectRatio = state.aspectRatio,
                 firstClip = state.clips.firstOrNull(),
+                appAccentArgb = state.appAccentArgb,
                 exportShortSidePx = state.exportConfig.shortSidePx,
                 isExporting = state.exportState is ExportProgressState.Running,
                 canExport = state.clips.isNotEmpty(),
+                onSelectAppAccent = { viewModel.setAppAccentColor(it) },
                 onSelectAspectRatio = { viewModel.setAspectRatio(it) },
                 onCycleExportQuality = {
                     val next = when (state.exportConfig.shortSidePx) {
@@ -241,6 +249,7 @@ fun EditorScreen(viewModel: EditorViewModel = viewModel()) {
                             onFitFraming = { id -> viewModel.fitClipInFrame(id) },
                             onResetFraming = { id -> viewModel.resetClipFraming(id) },
                             onUpdateCaptionTransform = { x, y, sz -> viewModel.updateCaptionTransform(x, y, sz) },
+                        onUpdateCaptionMaxWidth = { wPct -> viewModel.updateCaptionMaxWidth(wPct) },
                             onResetCaptionPosition = { viewModel.resetCaptionPosition() },
                             onSelectExportQuality = { viewModel.setExportQuality(it) },
                             onKeepAudioChanged = { viewModel.setKeepClipAudio(it) },
@@ -318,6 +327,7 @@ fun EditorScreen(viewModel: EditorViewModel = viewModel()) {
                         onFitFraming = { id -> viewModel.fitClipInFrame(id) },
                         onResetFraming = { id -> viewModel.resetClipFraming(id) },
                         onUpdateCaptionTransform = { x, y, sz -> viewModel.updateCaptionTransform(x, y, sz) },
+                        onUpdateCaptionMaxWidth = { wPct -> viewModel.updateCaptionMaxWidth(wPct) },
                         onResetCaptionPosition = { viewModel.resetCaptionPosition() },
                         onSelectExportQuality = { viewModel.setExportQuality(it) },
                         onKeepAudioChanged = { viewModel.setKeepClipAudio(it) },
@@ -501,18 +511,22 @@ fun EditorScreen(viewModel: EditorViewModel = viewModel()) {
     )
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun EditorTopBar(
     aspectRatio: AspectRatioOption,
     firstClip: VideoClip?,
+    appAccentArgb: Int,
     exportShortSidePx: Int,
     isExporting: Boolean,
     canExport: Boolean,
+    onSelectAppAccent: (Int) -> Unit,
     onSelectAspectRatio: (AspectRatioOption) -> Unit,
     onCycleExportQuality: () -> Unit,
     onExportClick: () -> Unit
 ) {
     var ratioMenuOpen by remember { mutableStateOf(false) }
+    var customAccentDialogOpen by remember { mutableStateOf(false) }
     val qualityTag = when (exportShortSidePx) {
         720 -> "720p"
         2160 -> "4K"
@@ -544,6 +558,46 @@ private fun EditorTopBar(
                     Text("CM", color = Color(0xFF130B12), fontSize = 11.sp, fontWeight = FontWeight.ExtraBold)
                 }
                 Text("CaptionsAPP", color = TextPrimary, fontSize = 14.sp, fontWeight = FontWeight.Bold)
+
+                Spacer(Modifier.width(4.dp))
+
+                // 5 quick App Accent Color dots + '+' custom palette picker
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    APP_ACCENT_PRESETS.forEach { (_, argb) ->
+                        val active = appAccentArgb == argb
+                        Box(
+                            modifier = Modifier
+                                .size(if (active) 18.dp else 15.dp)
+                                .clip(CircleShape)
+                                .background(Color(argb))
+                                .border(
+                                    width = if (active) 2.dp else 1.dp,
+                                    color = if (active) Color.White else Color.White.copy(alpha = 0.25f),
+                                    shape = CircleShape
+                                )
+                                .clickable { onSelectAppAccent(argb) }
+                        )
+                    }
+                    Box(
+                        modifier = Modifier
+                            .size(18.dp)
+                            .clip(CircleShape)
+                            .background(PanelAlt)
+                            .border(1.dp, BorderDark, CircleShape)
+                            .clickable { customAccentDialogOpen = true },
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.Add,
+                            contentDescription = "More accent colors",
+                            tint = TextMuted,
+                            modifier = Modifier.size(12.dp)
+                        )
+                    }
+                }
             }
 
             Row(
@@ -633,6 +687,50 @@ private fun EditorTopBar(
                 }
             }
         }
+    }
+
+    if (customAccentDialogOpen) {
+        val extraAccents = listOf(
+            0xFFF47AD4.toInt(), 0xFFFF4FD8.toInt(), 0xFFFF6B8B.toInt(), 0xFFFF7B54.toInt(),
+            0xFFFFD166.toInt(), 0xFFA3F77B.toInt(), 0xFF5CE8B5.toInt(), 0xFF47E8FF.toInt(),
+            0xFF5AA9FF.toInt(), 0xFFA77BFF.toInt(), 0xFFD98BFF.toInt(), 0xFFFFFFFF.toInt()
+        )
+        AlertDialog(
+            onDismissRequest = { customAccentDialogOpen = false },
+            containerColor = PanelDark,
+            title = { Text("App Accent Color", color = TextPrimary, fontWeight = FontWeight.Bold, fontSize = 16.sp) },
+            text = {
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    extraAccents.forEach { argb ->
+                        val selected = appAccentArgb == argb
+                        Box(
+                            modifier = Modifier
+                                .size(34.dp)
+                                .clip(CircleShape)
+                                .background(Color(argb))
+                                .border(
+                                    width = if (selected) 3.dp else 1.dp,
+                                    color = if (selected) Color.White else Color.White.copy(alpha = 0.25f),
+                                    shape = CircleShape
+                                )
+                                .clickable {
+                                    onSelectAppAccent(argb)
+                                    customAccentDialogOpen = false
+                                }
+                        )
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { customAccentDialogOpen = false }) {
+                    Text("Close", color = PinkAccent)
+                }
+            }
+        )
     }
 }
 

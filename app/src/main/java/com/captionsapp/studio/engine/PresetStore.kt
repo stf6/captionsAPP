@@ -26,11 +26,27 @@ object PresetStore {
     private const val KEY_USER_PRESETS = "user_presets_json"
     private const val KEY_LAST_STYLE = "last_style_json"
     private const val KEY_LAST_ACTIVE_PRESET_ID = "last_active_preset_id"
+    private const val KEY_APP_ACCENT_ARGB = "app_accent_argb"
 
     data class RestoredLastStyle(
         val snapshot: StylePreset,
         val activePresetId: String?
     )
+
+    fun loadAppAccentArgb(context: Context): Int {
+        val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        return prefs.getInt(KEY_APP_ACCENT_ARGB, COLOR_PINK_ARGB)
+    }
+
+    fun saveAppAccentArgb(context: Context, argb: Int) {
+        try {
+            context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+                .edit()
+                .putInt(KEY_APP_ACCENT_ARGB, argb)
+                .apply()
+        } catch (_: Throwable) {
+        }
+    }
 
     fun loadUserPresets(context: Context): List<StylePreset> {
         val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
@@ -98,6 +114,7 @@ object PresetStore {
             put("fontSizePx", p.style.fontSizePx.toDouble())
             put("posXPercent", p.style.posXPercent.toDouble())
             put("posYPercent", p.style.posYPercent.toDouble())
+            put("maxWidthPercent", p.style.maxWidthPercent.toDouble())
             put("shadowStrength", p.style.shadowStrength.toDouble())
             put("letterSpacingEm", p.style.letterSpacingEm.toDouble())
             put("popAnim", p.style.popAnim)
@@ -146,6 +163,7 @@ object PresetStore {
             put("name", p.name)
             put("accentColorArgb", p.accentColorArgb)
             put("splitMode", p.splitMode.name)
+            put("wordsPerClip", p.wordsPerClip)
             put("textCase", p.textCase.name)
             put("style", styleObj)
             put("focus", focusObj)
@@ -174,6 +192,7 @@ object PresetStore {
                 fontSizePx = s.optDouble("fontSizePx", 128.0).toFloat().coerceIn(48f, 240f),
                 posXPercent = s.optDouble("posXPercent", 50.0).toFloat().coerceIn(10f, 90f),
                 posYPercent = s.optDouble("posYPercent", 50.0).toFloat().coerceIn(10f, 90f),
+                maxWidthPercent = s.optDouble("maxWidthPercent", 84.0).toFloat().coerceIn(25f, 94f),
                 shadowStrength = s.optDouble("shadowStrength", 35.0).toFloat().coerceIn(0f, 100f),
                 letterSpacingEm = s.optDouble("letterSpacingEm", -0.01).toFloat().coerceIn(-0.08f, 0.25f),
                 popAnim = legacyPop,
@@ -236,6 +255,7 @@ object PresetStore {
             isBuiltIn = isBuiltIn,
             accentColorArgb = obj.optInt("accentColorArgb", COLOR_PINK_ARGB),
             splitMode = safeEnum(obj.optString("splitMode"), SplitMode.ONE),
+            wordsPerClip = obj.optInt("wordsPerClip", safeEnum(obj.optString("splitMode"), SplitMode.ONE).wordsPerClip.coerceAtLeast(1)).coerceIn(1, 12),
             textCase = safeEnum(obj.optString("textCase"), TextCaseMode.AS_IS),
             style = captionStyle,
             focus = focusConfig,

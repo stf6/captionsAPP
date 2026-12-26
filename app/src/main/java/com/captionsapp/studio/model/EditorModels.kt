@@ -99,9 +99,10 @@ enum class SplitMode(val label: String, val wordsPerClip: Int) {
 }
 
 enum class TextCaseMode(val label: String) {
-    AS_IS("As typed"),
-    LOWER("lowercase"),
-    UPPER("UPPERCASE")
+    LOWER("aa"),
+    TITLE("Aa"),
+    UPPER("AA"),
+    AS_IS("As typed")
 }
 
 enum class CaptionTimingMode(val label: String) {
@@ -470,6 +471,7 @@ data class StylePreset(
     val isBuiltIn: Boolean = false,
     val accentColorArgb: Int = COLOR_PINK_ARGB,
     val splitMode: SplitMode = SplitMode.ONE,
+    val wordsPerClip: Int = 1,
     val textCase: TextCaseMode = TextCaseMode.AS_IS,
     val style: CaptionStyle = CaptionStyle(),
     val focus: FocusPointConfig = FocusPointConfig(),
@@ -868,6 +870,7 @@ data class CaptionStyle(
     val fontSizePx: Float = 128f,
     val posXPercent: Float = 50f,
     val posYPercent: Float = 50f,
+    val maxWidthPercent: Float = 84f,
     val shadowStrength: Float = 35f,
     val letterSpacingEm: Float = -0.01f,
     val popAnim: Boolean = false,
@@ -913,10 +916,12 @@ data class EditorUiState(
     val transitionDurationMs: Long = 180L,
     val captionText: String = "Stop scrolling if *you* want clean *aesthetic* captions for *your* videos",
     val splitMode: SplitMode = SplitMode.ONE,
+    val wordsPerClip: Int = 1,
     val textCase: TextCaseMode = TextCaseMode.AS_IS,
     val wordColors: Map<Int, Int> = emptyMap(),
     val paintMode: PaintMode = PaintMode.TOGGLE_ACCENT,
     val accentColorArgb: Int = COLOR_PINK_ARGB,
+    val appAccentArgb: Int = COLOR_PINK_ARGB,
     val brushColorArgb: Int = COLOR_PINK_ARGB,
     val style: CaptionStyle = CaptionStyle(),
     val focus: FocusPointConfig = FocusPointConfig(),
@@ -943,6 +948,17 @@ fun applyCase(text: String, mode: TextCaseMode): String = when (mode) {
     TextCaseMode.AS_IS -> text
     TextCaseMode.LOWER -> text.lowercase()
     TextCaseMode.UPPER -> text.uppercase()
+    TextCaseMode.TITLE -> {
+        val lower = text.lowercase()
+        val chars = lower.toCharArray()
+        for (i in chars.indices) {
+            if (chars[i].isLetter()) {
+                chars[i] = chars[i].uppercaseChar()
+                break
+            }
+        }
+        String(chars)
+    }
 }
 
 fun parseCaptions(
@@ -950,7 +966,8 @@ fun parseCaptions(
     splitMode: SplitMode,
     textCase: TextCaseMode,
     wordColors: Map<Int, Int>,
-    accentColorArgb: Int
+    accentColorArgb: Int,
+    wordsPerClip: Int = splitMode.wordsPerClip.coerceAtLeast(1)
 ): Pair<List<StyledWord>, List<CaptionSegment>> {
     val trimmed = text.trim()
     if (trimmed.isEmpty()) return emptyList<StyledWord>() to emptyList()
@@ -997,7 +1014,7 @@ fun parseCaptions(
             segments.add(CaptionSegment(segIndex, segWords))
         }
     } else {
-        val perClip = max(1, splitMode.wordsPerClip)
+        val perClip = max(1, wordsPerClip)
         val tokens = trimmed.split(Regex("\\s+")).filter { it.isNotEmpty() }
         var i = 0
         while (i < tokens.size) {
@@ -1015,7 +1032,8 @@ fun parseCaptions(
 fun buildVoiceSegments(
     styledWords: List<StyledWord>,
     timedWords: List<TimedWord>,
-    splitMode: SplitMode
+    splitMode: SplitMode,
+    wordsPerClip: Int = splitMode.wordsPerClip.coerceAtLeast(1)
 ): List<VoiceCaptionSegment> {
     if (timedWords.isEmpty()) return emptyList()
 
@@ -1071,7 +1089,7 @@ fun buildVoiceSegments(
             )
         }
     } else {
-        val perGroup = max(1, splitMode.wordsPerClip)
+        val perGroup = max(1, wordsPerClip)
         var i = 0
         while (i < combined.size) {
             val endIdx = min(combined.size, i + perGroup)
@@ -1136,17 +1154,19 @@ data class TimelinePlan(
 )
 
 fun buildTimeline(state: EditorUiState): TimelinePlan {
+    val effectiveWordsPerClip = state.wordsPerClip.coerceIn(1, 12)
     val (words, segments) = parseCaptions(
         text = state.captionText,
         splitMode = state.splitMode,
         textCase = state.textCase,
         wordColors = state.wordColors,
-        accentColorArgb = state.accentColorArgb
+        accentColorArgb = state.accentColorArgb,
+        wordsPerClip = effectiveWordsPerClip
     )
 
     val voiceActive = state.voice.timingMode == CaptionTimingMode.VOICE_SYNCED && state.voice.timedWords.isNotEmpty()
     val voiceSegments = if (voiceActive) {
-        buildVoiceSegments(words, state.voice.timedWords, state.splitMode)
+        buildVoiceSegments(words, state.voice.timedWords, state.splitMode, effectiveWordsPerClip)
     } else {
         emptyList()
     }

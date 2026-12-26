@@ -128,6 +128,7 @@ private enum class ActiveGestureMode {
     DRAG_VIDEO,
     DRAG_TEXT,
     RESIZE_TEXT,
+    RESIZE_TEXT_WIDTH,
     TAP_RESET_TEXT,
     TAP_OUTSIDE_TEXT
 }
@@ -153,6 +154,7 @@ fun PreviewPanel(
     onFitFraming: (clipId: String) -> Unit,
     onResetFraming: (clipId: String) -> Unit,
     onUpdateCaptionTransform: (posXPercent: Float, posYPercent: Float, fontSizePx: Float) -> Unit,
+    onUpdateCaptionMaxWidth: (Float) -> Unit,
     onResetCaptionPosition: () -> Unit,
     onSelectExportQuality: (Int) -> Unit,
     onKeepAudioChanged: (Boolean) -> Unit,
@@ -734,6 +736,7 @@ fun PreviewPanel(
     val latestFrameH by rememberUpdatedState(frameHeightPx)
     val latestOnUpdateFraming by rememberUpdatedState(onUpdateFraming)
     val latestOnUpdateCaptionTransform by rememberUpdatedState(onUpdateCaptionTransform)
+    val latestOnUpdateCaptionMaxWidth by rememberUpdatedState(onUpdateCaptionMaxWidth)
     val latestOnResetCaptionPosition by rememberUpdatedState(onResetCaptionPosition)
 
     val overlayTimeMs = if (isPlaying) currentTimeMs else currentTimeMs + idleEffectClockMs
@@ -841,12 +844,23 @@ fun PreviewPanel(
                                     bounds != null &&
                                     hypot(downPos.x - bounds.left, downPos.y - bounds.top) <= handleHitRadiusPx
 
+                                val hitRightSideHandle = !latestIsPlaying &&
+                                    latestEditLayer == PreviewEditLayer.TEXT &&
+                                    bounds != null &&
+                                    hypot(downPos.x - bounds.right, downPos.y - bounds.centerY) <= handleHitRadiusPx
+
+                                val hitLeftSideHandle = !latestIsPlaying &&
+                                    latestEditLayer == PreviewEditLayer.TEXT &&
+                                    bounds != null &&
+                                    hypot(downPos.x - bounds.left, downPos.y - bounds.centerY) <= handleHitRadiusPx
+
                                 val hitTextBox = bounds != null &&
                                     downPos.x in (bounds.left - textBoxSlopPx)..(bounds.right + textBoxSlopPx) &&
                                     downPos.y in (bounds.top - textBoxSlopPx)..(bounds.bottom + textBoxSlopPx)
 
                                 val gestureMode = when {
                                     hitResizeHandle -> ActiveGestureMode.RESIZE_TEXT
+                                    hitRightSideHandle || hitLeftSideHandle -> ActiveGestureMode.RESIZE_TEXT_WIDTH
                                     hitResetHandle -> ActiveGestureMode.TAP_RESET_TEXT
                                     hitTextBox -> {
                                         editLayer = PreviewEditLayer.TEXT
@@ -895,6 +909,16 @@ fun PreviewPanel(
                                             isAdjustingLayer = true
                                             lastGestureAtMs = System.currentTimeMillis()
                                             latestOnUpdateCaptionTransform(startStyle.posXPercent, startStyle.posYPercent, nextSize)
+                                            event.changes.forEach { if (it.positionChanged()) it.consume() }
+                                        }
+
+                                        ActiveGestureMode.RESIZE_TEXT_WIDTH -> {
+                                            val curPos = pressedChanges.first().position
+                                            val halfW = abs(curPos.x - resizeCenterX).coerceAtLeast(24f)
+                                            val nextWidthPct = ((halfW * 2f / max(1f, latestFrameW)) * 100f).coerceIn(25f, 94f)
+                                            isAdjustingLayer = true
+                                            lastGestureAtMs = System.currentTimeMillis()
+                                            latestOnUpdateCaptionMaxWidth(nextWidthPct)
                                             event.changes.forEach { if (it.positionChanged()) it.consume() }
                                         }
 
@@ -1237,6 +1261,26 @@ fun PreviewPanel(
                                 cornerRadius = CornerRadius(rad, rad),
                                 style = Stroke(width = 1.5.dp.toPx())
                             )
+
+                            // Left & Right adjustable side handles (drag horizontally to squeeze & dynamically wrap lines)
+                            val sidePillW = 6.dp.toPx()
+                            val sidePillH = minOf(24.dp.toPx(), max(12.dp.toPx(), drawnBounds.height * 0.48f))
+                            val sidePillR = CornerRadius(sidePillW / 2f, sidePillW / 2f)
+                            for (edgeX in listOf(drawnBounds.left, drawnBounds.right)) {
+                                drawRoundRect(
+                                    color = Color.White,
+                                    topLeft = Offset(edgeX - sidePillW / 2f, drawnBounds.centerY - sidePillH / 2f),
+                                    size = Size(sidePillW, sidePillH),
+                                    cornerRadius = sidePillR
+                                )
+                                drawRoundRect(
+                                    color = Color(0xFF130B12),
+                                    topLeft = Offset(edgeX - sidePillW / 2f, drawnBounds.centerY - sidePillH / 2f),
+                                    size = Size(sidePillW, sidePillH),
+                                    cornerRadius = sidePillR,
+                                    style = Stroke(width = 1.dp.toPx())
+                                )
+                            }
 
                             val resetCenter = Offset(drawnBounds.left, drawnBounds.top)
                             val rSmall = 10.dp.toPx()
