@@ -28,11 +28,12 @@ import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.pow
 import kotlin.math.roundToInt
+import kotlin.math.roundToLong
 import kotlin.math.sin
 
 // Shared WYSIWYG Canvas renderer used by live Compose preview (with GPU AGSL Hypno overlay)
 // AND Media3 Transformer BitmapOverlay export (where Hypno runs directly via OpenGL HypnoGlEffect).
-// Now supports CapCut & Filmora-style Text Designs and 60fps Text Animations identically across preview & export.
+// Supports CapCut & Filmora-style Text Designs and 60fps Text Animations identically across preview & export.
 object OverlayCanvasRenderer {
 
     private data class WordRenderInput(
@@ -159,12 +160,11 @@ object OverlayCanvasRenderer {
                     scaleFactor = scaleFactor,
                     context = context,
                     wordInputs = inputs,
-                    style = style,
+                    captionStyle = style,
                     effectiveAnim = effectiveAnim,
                     fontOption = fontOption,
                     focus = focus,
                     localTimeMs = segLocalMs,
-                    segmentDurationMs = segDurMs,
                     globalTimeSec = globalTimeMs / 1000f,
                     accentColorArgb = accentColorArgb
                 )
@@ -205,12 +205,11 @@ object OverlayCanvasRenderer {
                     scaleFactor = scaleFactor,
                     context = context,
                     wordInputs = inputs,
-                    style = style,
+                    captionStyle = style,
                     effectiveAnim = effectiveAnim,
                     fontOption = fontOption,
                     focus = focus,
                     localTimeMs = localMs,
-                    segmentDurationMs = segDurMs,
                     globalTimeSec = globalTimeMs / 1000f,
                     accentColorArgb = accentColorArgb
                 )
@@ -358,7 +357,6 @@ object OverlayCanvasRenderer {
         canvas.restore()
     }
 
-    // Smooth CapCut-style underdamped spring overshoot (0.62 -> 1.11 -> 1.00 over ~230ms)
     private fun springBounceScale(elapsedMs: Long, durMs: Float = 230f): Float {
         if (elapsedMs >= durMs) return 1f
         val t = (elapsedMs.toFloat() / durMs).coerceIn(0f, 1f)
@@ -383,23 +381,22 @@ object OverlayCanvasRenderer {
         scaleFactor: Float,
         context: Context,
         wordInputs: List<WordRenderInput>,
-        style: CaptionStyle,
+        captionStyle: CaptionStyle,
         effectiveAnim: TextAnimationType,
         fontOption: FontOption?,
         focus: FocusPointConfig,
         localTimeMs: Long,
-        segmentDurationMs: Long,
         globalTimeSec: Float,
         accentColorArgb: Int
     ) {
-        val fontSize = max(14f, style.fontSizePx * scaleFactor)
-        val regularTypeface = FontManager.resolveTypeface(context, fontOption, style.isBold, style.isItalic)
-        val italicTypeface = FontManager.resolveTypeface(context, fontOption, style.isBold, true)
+        val fontSize = max(14f, captionStyle.fontSizePx * scaleFactor)
+        val regularTypeface = FontManager.resolveTypeface(context, fontOption, captionStyle.isBold, captionStyle.isItalic)
+        val italicTypeface = FontManager.resolveTypeface(context, fontOption, captionStyle.isBold, true)
 
         val measurePaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
             textSize = fontSize
             typeface = regularTypeface
-            letterSpacing = style.letterSpacingEm
+            letterSpacing = captionStyle.letterSpacingEm
             textAlign = Paint.Align.LEFT
         }
 
@@ -408,7 +405,7 @@ object OverlayCanvasRenderer {
 
         var longestWordWidth = 0f
         val measured = wordInputs.mapIndexed { posIdx, input ->
-            val useItalic = style.isItalic || input.word.isItalic
+            val useItalic = captionStyle.isItalic || input.word.isItalic
             measurePaint.typeface = if (useItalic) italicTypeface else regularTypeface
             val mw = measurePaint.measureText(input.word.displayText)
             if (mw > longestWordWidth) longestWordWidth = mw
@@ -446,23 +443,22 @@ object OverlayCanvasRenderer {
         val scaledHalfTextH = (totalTextHeight * fitScale) / 2f
 
         val centerX = w / 2f
-        var centerY = (style.posYPercent / 100f) * h
+        var centerY = (captionStyle.posYPercent / 100f) * h
 
         if (focus.enabled) {
             val focusVisualH = max(20f, focus.sizePx * scaleFactor)
             val gapPx = focus.captionGapPx * scaleFactor
-            val fineShift = ((style.posYPercent - 50f) / 100f) * h * 0.5f
+            val fineShift = ((captionStyle.posYPercent - 50f) / 100f) * h * 0.5f
             val desiredY = h / 2f + focusVisualH / 2f + gapPx + scaledHalfTextH + fineShift
             val minY = h / 2f + focusVisualH / 2f + 12f * scaleFactor + scaledHalfTextH
             val maxY = h - scaledHalfTextH - 28f * scaleFactor
             centerY = min(max(desiredY, minY), max(minY, maxY))
         }
 
-        // Whole-phrase animation transforms
         var blockScale = 1f
         var blockOffsetY = 0f
         var blockAlpha = 1f
-        var blurRevealProgress = 1f // 0 = dreamy bloom/blurred, 1 = sharp focus
+        var blurRevealProgress = 1f
 
         when (effectiveAnim) {
             TextAnimationType.POP -> {
@@ -487,7 +483,7 @@ object OverlayCanvasRenderer {
 
         if (blockAlpha <= 0.01f) return
 
-        val intensity = (style.designIntensity / 100f).coerceIn(0.15f, 1.0f)
+        val intensity = (captionStyle.designIntensity / 100f).coerceIn(0.15f, 1.0f)
         val fm = measurePaint.fontMetrics
         val baselineOffset = -(fm.ascent + fm.descent) / 2f
 
@@ -499,7 +495,7 @@ object OverlayCanvasRenderer {
         }
 
         // Frosted Glass Pill background behind the entire caption block
-        if (style.designStyle == TextDesignStyle.GLASS_PILL) {
+        if (captionStyle.designStyle == TextDesignStyle.GLASS_PILL) {
             val maxW = lines.maxOfOrNull { it.width } ?: 0f
             val padX = fontSize * 0.42f
             val padY = fontSize * 0.24f
@@ -513,14 +509,14 @@ object OverlayCanvasRenderer {
             val bgAlpha = ((115 + 100 * intensity) * blockAlpha).roundToInt().coerceIn(0, 235)
             val pillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
                 color = Color.argb(bgAlpha, 14, 14, 22)
-                style = Paint.Style.FILL
+                this.style = Paint.Style.FILL
             }
             canvas.drawRoundRect(rect, cornerR, cornerR, pillPaint)
 
             val borderAlpha = ((55 + 55 * intensity) * blockAlpha).roundToInt().coerceIn(0, 180)
             val borderPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
                 color = Color.argb(borderAlpha, 255, 255, 255)
-                style = Paint.Style.STROKE
+                this.style = Paint.Style.STROKE
                 strokeWidth = max(1.5f, 3.2f * scaleFactor)
             }
             canvas.drawRoundRect(rect, cornerR, cornerR, borderPaint)
@@ -528,15 +524,14 @@ object OverlayCanvasRenderer {
 
         val textPaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
             textSize = fontSize
-            letterSpacing = style.letterSpacingEm
+            letterSpacing = captionStyle.letterSpacingEm
             textAlign = Paint.Align.LEFT
             strokeJoin = Paint.Join.ROUND
             strokeCap = Paint.Cap.ROUND
         }
 
-        val shadowAlpha = ((style.shadowStrength / 100f) * 165f * blockAlpha).roundToInt().coerceIn(0, 255)
-        val hasGradient = style.designStyle == TextDesignStyle.GRADIENT
-        val gradTheme = style.gradientTheme
+        val shadowAlpha = ((captionStyle.shadowStrength / 100f) * 165f * blockAlpha).roundToInt().coerceIn(0, 255)
+        val gradTheme = captionStyle.gradientTheme
 
         lines.forEachIndexed { lineIdx, line ->
             val yCenter = -totalTextHeight / 2f + lineHeight * (lineIdx + 0.5f)
@@ -546,7 +541,6 @@ object OverlayCanvasRenderer {
                 val wordInput = mw.input
                 val wordText = wordInput.word.displayText
 
-                // Per-word animation calculations (Word Reveal, Karaoke Pop, Soft Wave)
                 var wordScale = 1f
                 var wordAlpha = blockAlpha
                 var wordOffsetY = 0f
@@ -590,9 +584,8 @@ object OverlayCanvasRenderer {
                     textPaint.shader = null
                     textPaint.clearShadowLayer()
 
-                    // Highlight Box pill behind active or highlighted word
                     var boxAdjustedTextColor = baseColor
-                    if (style.designStyle == TextDesignStyle.HIGHLIGHT_BOX) {
+                    if (captionStyle.designStyle == TextDesignStyle.HIGHLIGHT_BOX) {
                         val shouldBox = wordInput.isActiveWord || wordInput.word.hasExplicitColor || wordInputs.size == 1
                         if (shouldBox) {
                             val pillColor = if (baseColor != COLOR_WHITE_ARGB) baseColor else accentColorArgb
@@ -606,14 +599,13 @@ object OverlayCanvasRenderer {
                             )
                             val boxPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
                                 color = multiplyAlpha(pillColor, (0.78f + 0.22f * intensity) * wordAlpha)
-                                style = Paint.Style.FILL
+                                this.style = Paint.Style.FILL
                             }
                             canvas.drawRoundRect(boxRect, fontSize * 0.22f, fontSize * 0.22f, boxPaint)
                             boxAdjustedTextColor = if (isLightColor(pillColor)) Color.rgb(18, 12, 20) else Color.WHITE
                         }
                     }
 
-                    // Dreamy Blur-Reveal soft halo pass during focus-in
                     if (effectiveAnim == TextAnimationType.BLUR_REVEAL && blurRevealProgress < 0.96f) {
                         val softness = 1f - blurRevealProgress
                         textPaint.style = Paint.Style.STROKE
@@ -622,10 +614,10 @@ object OverlayCanvasRenderer {
                         canvas.drawText(wordText, x, drawBaselineY, textPaint)
                     }
 
-                    when (style.designStyle) {
+                    when (captionStyle.designStyle) {
                         TextDesignStyle.CLEAN, TextDesignStyle.GLASS_PILL, TextDesignStyle.HIGHLIGHT_BOX -> {
                             textPaint.style = Paint.Style.FILL
-                            if (shadowAlpha > 0 && style.designStyle != TextDesignStyle.HIGHLIGHT_BOX) {
+                            if (shadowAlpha > 0 && captionStyle.designStyle != TextDesignStyle.HIGHLIGHT_BOX) {
                                 textPaint.setShadowLayer(
                                     max(2f, 18f * scaleFactor),
                                     0f,
@@ -638,7 +630,6 @@ object OverlayCanvasRenderer {
                         }
 
                         TextDesignStyle.OUTLINE -> {
-                            // Thick CapCut sticker stroke + punchy shadow + crisp fill
                             val strokeW = max(3f, fontSize * (0.09f + 0.11f * intensity))
                             textPaint.style = Paint.Style.STROKE
                             textPaint.strokeWidth = strokeW
@@ -660,7 +651,6 @@ object OverlayCanvasRenderer {
                         }
 
                         TextDesignStyle.NEON -> {
-                            // Multi-layer luminous neon bloom (uses accent glow for white words, word color otherwise)
                             val glowColor = if (baseColor == COLOR_WHITE_ARGB) accentColorArgb else baseColor
                             textPaint.style = Paint.Style.STROKE
                             textPaint.strokeWidth = max(4f, fontSize * (0.14f + 0.14f * intensity))
@@ -684,7 +674,6 @@ object OverlayCanvasRenderer {
                         }
 
                         TextDesignStyle.GRADIENT -> {
-                            // Subtle dark rim for readability + rich multi-stop gradient shader fill
                             val rimW = max(2f, fontSize * (0.04f + 0.04f * intensity))
                             textPaint.style = Paint.Style.STROKE
                             textPaint.strokeWidth = rimW
@@ -722,7 +711,6 @@ object OverlayCanvasRenderer {
                         }
 
                         TextDesignStyle.DEPTH_3D -> {
-                            // Stacked crisp 3D extrusion + outline + bright foreground
                             val layers = (3 + (intensity * 4f).roundToInt()).coerceIn(3, 7)
                             val stepPx = max(1.5f, fontSize * 0.018f)
                             val extrudeTint = if (baseColor == COLOR_WHITE_ARGB) darkenColor(accentColorArgb, 0.45f) else darkenColor(baseColor, 0.38f)
