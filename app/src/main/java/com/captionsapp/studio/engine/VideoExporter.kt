@@ -246,6 +246,9 @@ object VideoExporter {
                 state.style.popAnim ||
                 state.style.animationType != TextAnimationType.NONE ||
                 state.style.designStyle == TextDesignStyle.HIGHLIGHT_BOX ||
+                state.style.designStyle == TextDesignStyle.TV_RETRO ||
+                state.style.designStyle == TextDesignStyle.LUMINESCENT ||
+                state.style.designStyle == TextDesignStyle.LOVE_HEARTS ||
                 (state.focus.enabled && state.focus.pulse) ||
                 state.transitionType != TransitionType.NONE
 

@@ -12,8 +12,8 @@ android {
         applicationId = "com.captionsapp.studio"
         minSdk = 26
         targetSdk = 35
-        versionCode = 10
-        versionName = "0.6.1-whisper-qol"
+        versionCode = 11
+        versionName = "0.7.0-interactive-textfx"
     }
 
     buildTypes {

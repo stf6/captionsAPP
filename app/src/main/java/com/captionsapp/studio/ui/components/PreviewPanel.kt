@@ -9,7 +9,10 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.gestures.detectTransformGestures
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.calculatePan
+import androidx.compose.foundation.gestures.calculateZoom
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -51,16 +54,20 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.nativeCanvas
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.input.pointer.positionChanged
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
@@ -81,6 +88,7 @@ import com.captionsapp.studio.model.AmbientPreset
 import com.captionsapp.studio.model.EditorUiState
 import com.captionsapp.studio.model.HypnoOverlayType
 import com.captionsapp.studio.model.TextAnimationType
+import com.captionsapp.studio.model.TextDesignStyle
 import com.captionsapp.studio.model.TimelineEntry
 import com.captionsapp.studio.model.TimelinePlan
 import com.captionsapp.studio.model.VideoClip
@@ -98,11 +106,30 @@ import com.captionsapp.studio.ui.theme.TextMuted
 import com.captionsapp.studio.ui.theme.TextPrimary
 import kotlinx.coroutines.delay
 import kotlin.math.abs
+import kotlin.math.hypot
 import kotlin.math.max
+import kotlin.math.roundToInt
 import kotlin.math.roundToLong
 
-// Dual-ExoPlayer Pre-Roll Ping-Pong Preview + Dynamic Trim-Slice Playback + Synced Meditative & Voiceover Audio
-// + GPU Hypno + Live Text Anim Preview + Video Frame Outline + Magnetic Center Snap Guides
+private enum class PreviewEditLayer {
+    VIDEO,
+    TEXT
+}
+
+private enum class ActiveGestureMode {
+    DRAG_VIDEO,
+    DRAG_TEXT,
+    RESIZE_TEXT,
+    TAP_RESET_TEXT,
+    TAP_OUTSIDE_TEXT
+}
+
+private class CaptionBoundsHolder {
+    var bounds: OverlayCanvasRenderer.CaptionBounds? = null
+}
+
+// Dual-ExoPlayer Pre-Roll Ping-Pong Preview + Interactive Drag & Resize Captions (Filmora/CapCut style)
+// + Video Frame Outline + Magnetic Center Snap Guides + GPU Hypno + Live Text Animation Replay
 @OptIn(UnstableApi::class)
 @Composable
 fun PreviewPanel(
@@ -117,12 +144,18 @@ fun PreviewPanel(
     onUpdateFraming: (clipId: String, zoom: Float, panX: Float, panY: Float) -> Unit,
     onFitFraming: (clipId: String) -> Unit,
     onResetFraming: (clipId: String) -> Unit,
+    onUpdateCaptionTransform: (posXPercent: Float, posYPercent: Float, fontSizePx: Float) -> Unit,
+    onResetCaptionPosition: () -> Unit,
     onSelectExportQuality: (Int) -> Unit,
     onKeepAudioChanged: (Boolean) -> Unit,
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
     val hostView = LocalView.current
+    val density = LocalDensity.current
+    val handleHitRadiusPx = with(density) { 26.dp.toPx() }
+    val textBoxSlopPx = with(density) { 14.dp.toPx() }
+
     var isPlaying by remember { mutableStateOf(false) }
     var currentTimeMs by remember { mutableLongStateOf(0L) }
     var idleEffectClockMs by remember { mutableLongStateOf(0L) }
@@ -137,20 +170,19 @@ fun PreviewPanel(
     var frameWidthPx by remember { mutableFloatStateOf(1f) }
     var frameHeightPx by remember { mutableFloatStateOf(1f) }
 
-    // Magnetic center snap & framing guide state
-    var isAdjustingFrame by remember { mutableStateOf(false) }
+    // Interactive Layer Selection (Video vs Text) + Magnetic Center Snap & Framing Guide State
+    var editLayer by remember { mutableStateOf(PreviewEditLayer.VIDEO) }
+    val captionBoundsHolder = remember { CaptionBoundsHolder() }
+    var isAdjustingLayer by remember { mutableStateOf(false) }
     var snappedCenterX by remember { mutableStateOf(false) }
     var snappedCenterY by remember { mutableStateOf(false) }
     var lastGestureAtMs by remember { mutableLongStateOf(0L) }
-    var rawDragPanX by remember { mutableFloatStateOf(0f) }
-    var rawDragPanY by remember { mutableFloatStateOf(0f) }
-    var rawDragZoom by remember { mutableFloatStateOf(1f) }
 
     LaunchedEffect(lastGestureAtMs) {
         if (lastGestureAtMs > 0L) {
             delay(360L)
             if (System.currentTimeMillis() - lastGestureAtMs >= 340L) {
-                isAdjustingFrame = false
+                isAdjustingLayer = false
                 snappedCenterX = false
                 snappedCenterY = false
             }
@@ -300,8 +332,13 @@ fun PreviewPanel(
         }
     }
 
-    val needsContinuousIdleClock =
-        !isPlaying && (state.hypno.type != HypnoOverlayType.NONE || state.style.animationType == TextAnimationType.FLOAT_WAVE)
+    val needsContinuousIdleClock = !isPlaying && (
+        state.hypno.type != HypnoOverlayType.NONE ||
+            state.style.animationType == TextAnimationType.FLOAT_WAVE ||
+            state.style.designStyle == TextDesignStyle.TV_RETRO ||
+            state.style.designStyle == TextDesignStyle.LUMINESCENT ||
+            state.style.designStyle == TextDesignStyle.LOVE_HEARTS
+        )
 
     LaunchedEffect(needsContinuousIdleClock) {
         if (needsContinuousIdleClock) {
@@ -315,14 +352,14 @@ fun PreviewPanel(
         }
     }
 
-    LaunchedEffect(state.style.animationType) {
+    LaunchedEffect(state.style.animationType, state.activeTextTemplateId) {
         if (!isPlaying && state.style.animationType != TextAnimationType.NONE &&
             state.style.animationType != TextAnimationType.FLOAT_WAVE
         ) {
             val start = System.currentTimeMillis()
             while (!isPlaying) {
                 val elapsed = System.currentTimeMillis() - start
-                if (elapsed > 920L) {
+                if (elapsed > 960L) {
                     animReplayElapsedMs = null
                     break
                 }
@@ -560,9 +597,14 @@ fun PreviewPanel(
     val slot1Clip = if (activeSlot == 1) activeClip else standbyClip
 
     val latestActiveClip by rememberUpdatedState(activeClip)
+    val latestStyle by rememberUpdatedState(state.style)
+    val latestEditLayer by rememberUpdatedState(editLayer)
+    val latestIsPlaying by rememberUpdatedState(isPlaying)
     val latestFrameW by rememberUpdatedState(frameWidthPx)
     val latestFrameH by rememberUpdatedState(frameHeightPx)
     val latestOnUpdateFraming by rememberUpdatedState(onUpdateFraming)
+    val latestOnUpdateCaptionTransform by rememberUpdatedState(onUpdateCaptionTransform)
+    val latestOnResetCaptionPosition by rememberUpdatedState(onResetCaptionPosition)
 
     val overlayTimeMs = if (isPlaying) currentTimeMs else currentTimeMs + idleEffectClockMs
     val activeVoiceSegment = remember(plan.isVoiceSynced, plan.voiceSegments, currentTimeMs) {
@@ -649,39 +691,155 @@ fun PreviewPanel(
                             frameHeightPx = max(1, it.height).toFloat()
                         }
                         .pointerInput(Unit) {
-                            detectTransformGestures { _, pan, zoomChange, _ ->
-                                val clip = latestActiveClip ?: return@detectTransformGestures
-                                val now = System.currentTimeMillis()
-                                if (now - lastGestureAtMs > 280L) {
-                                    rawDragPanX = clip.panX
-                                    rawDragPanY = clip.panY
-                                    rawDragZoom = clip.zoom
+                            awaitEachGesture {
+                                val firstDown = awaitFirstDown(requireUnconsumed = false)
+                                val downPos = firstDown.position
+                                val bounds = captionBoundsHolder.bounds
+
+                                val hitResizeHandle = !latestIsPlaying &&
+                                    latestEditLayer == PreviewEditLayer.TEXT &&
+                                    bounds != null &&
+                                    hypot(downPos.x - bounds.right, downPos.y - bounds.bottom) <= handleHitRadiusPx
+
+                                val hitResetHandle = !latestIsPlaying &&
+                                    latestEditLayer == PreviewEditLayer.TEXT &&
+                                    bounds != null &&
+                                    hypot(downPos.x - bounds.left, downPos.y - bounds.top) <= handleHitRadiusPx
+
+                                val hitTextBox = bounds != null &&
+                                    downPos.x in (bounds.left - textBoxSlopPx)..(bounds.right + textBoxSlopPx) &&
+                                    downPos.y in (bounds.top - textBoxSlopPx)..(bounds.bottom + textBoxSlopPx)
+
+                                val gestureMode = when {
+                                    hitResizeHandle -> ActiveGestureMode.RESIZE_TEXT
+                                    hitResetHandle -> ActiveGestureMode.TAP_RESET_TEXT
+                                    hitTextBox -> {
+                                        editLayer = PreviewEditLayer.TEXT
+                                        ActiveGestureMode.DRAG_TEXT
+                                    }
+                                    latestEditLayer == PreviewEditLayer.TEXT -> ActiveGestureMode.TAP_OUTSIDE_TEXT
+                                    else -> ActiveGestureMode.DRAG_VIDEO
                                 }
-                                lastGestureAtMs = now
-                                isAdjustingFrame = true
 
-                                rawDragZoom = (rawDragZoom * zoomChange).coerceIn(0.25f, 4.0f)
-                                rawDragPanX = (rawDragPanX + pan.x / max(1f, latestFrameW)).coerceIn(-1.5f, 1.5f)
-                                rawDragPanY = (rawDragPanY + pan.y / max(1f, latestFrameH)).coerceIn(-1.5f, 1.5f)
+                                val startStyle = latestStyle
+                                val startClip = latestActiveClip
+                                var rawTextX = startStyle.posXPercent
+                                var rawTextY = startStyle.posYPercent
+                                var rawTextSize = startStyle.fontSizePx
+                                val resizeCenterX = bounds?.centerX ?: (latestFrameW / 2f)
+                                val resizeCenterY = bounds?.centerY ?: (latestFrameH / 2f)
+                                val resizeStartDist = hypot(downPos.x - resizeCenterX, downPos.y - resizeCenterY).coerceAtLeast(24f)
 
-                                val snapThreshold = 0.032f
-                                val hitCenterX = abs(rawDragPanX) < snapThreshold
-                                val hitCenterY = abs(rawDragPanY) < snapThreshold
+                                var rawVidPanX = startClip?.panX ?: 0f
+                                var rawVidPanY = startClip?.panY ?: 0f
+                                var rawVidZoom = startClip?.zoom ?: 1f
 
-                                if ((hitCenterX && !snappedCenterX) || (hitCenterY && !snappedCenterY)) {
-                                    try {
-                                        hostView.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
-                                    } catch (_: Throwable) {
+                                var totalDragDist = 0f
+                                var activeMode = gestureMode
+
+                                do {
+                                    val event = awaitPointerEvent()
+                                    val pressedChanges = event.changes.filter { it.pressed }
+                                    if (pressedChanges.isEmpty()) break
+
+                                    val pan = event.calculatePan()
+                                    val zoom = event.calculateZoom()
+                                    totalDragDist += hypot(pan.x, pan.y)
+
+                                    if (activeMode == ActiveGestureMode.TAP_OUTSIDE_TEXT &&
+                                        (totalDragDist > 8f || abs(zoom - 1f) > 0.015f)
+                                    ) {
+                                        activeMode = ActiveGestureMode.DRAG_TEXT
+                                    }
+
+                                    when (activeMode) {
+                                        ActiveGestureMode.RESIZE_TEXT -> {
+                                            val curPos = pressedChanges.first().position
+                                            val curDist = hypot(curPos.x - resizeCenterX, curPos.y - resizeCenterY).coerceAtLeast(16f)
+                                            val nextSize = (startStyle.fontSizePx * (curDist / resizeStartDist)).coerceIn(48f, 240f)
+                                            isAdjustingLayer = true
+                                            lastGestureAtMs = System.currentTimeMillis()
+                                            latestOnUpdateCaptionTransform(startStyle.posXPercent, startStyle.posYPercent, nextSize)
+                                            event.changes.forEach { if (it.positionChanged()) it.consume() }
+                                        }
+
+                                        ActiveGestureMode.DRAG_TEXT -> {
+                                            if (pan != Offset.Zero || abs(zoom - 1f) > 0.002f) {
+                                                isAdjustingLayer = true
+                                                lastGestureAtMs = System.currentTimeMillis()
+
+                                                rawTextX = (rawTextX + (pan.x / max(1f, latestFrameW)) * 100f).coerceIn(10f, 90f)
+                                                rawTextY = (rawTextY + (pan.y / max(1f, latestFrameH)) * 100f).coerceIn(10f, 90f)
+                                                rawTextSize = (rawTextSize * zoom).coerceIn(48f, 240f)
+
+                                                val hitCenterX = abs(rawTextX - 50f) < 2.8f
+                                                val hitCenterY = abs(rawTextY - 50f) < 2.8f
+                                                if ((hitCenterX && !snappedCenterX) || (hitCenterY && !snappedCenterY)) {
+                                                    try {
+                                                        hostView.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+                                                    } catch (_: Throwable) {
+                                                    }
+                                                }
+                                                snappedCenterX = hitCenterX
+                                                snappedCenterY = hitCenterY
+
+                                                val outX = if (hitCenterX) 50f else rawTextX
+                                                val outY = if (hitCenterY) 50f else rawTextY
+                                                latestOnUpdateCaptionTransform(outX, outY, rawTextSize)
+                                                event.changes.forEach { if (it.positionChanged()) it.consume() }
+                                            }
+                                        }
+
+                                        ActiveGestureMode.DRAG_VIDEO -> {
+                                            val clip = latestActiveClip
+                                            if (clip != null && (pan != Offset.Zero || abs(zoom - 1f) > 0.002f)) {
+                                                isAdjustingLayer = true
+                                                lastGestureAtMs = System.currentTimeMillis()
+
+                                                rawVidZoom = (rawVidZoom * zoom).coerceIn(0.25f, 4.0f)
+                                                rawVidPanX = (rawVidPanX + pan.x / max(1f, latestFrameW)).coerceIn(-1.5f, 1.5f)
+                                                rawVidPanY = (rawVidPanY + pan.y / max(1f, latestFrameH)).coerceIn(-1.5f, 1.5f)
+
+                                                val snapThreshold = 0.032f
+                                                val hitCenterX = abs(rawVidPanX) < snapThreshold
+                                                val hitCenterY = abs(rawVidPanY) < snapThreshold
+                                                if ((hitCenterX && !snappedCenterX) || (hitCenterY && !snappedCenterY)) {
+                                                    try {
+                                                        hostView.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+                                                    } catch (_: Throwable) {
+                                                    }
+                                                }
+                                                snappedCenterX = hitCenterX
+                                                snappedCenterY = hitCenterY
+
+                                                val outPanX = if (hitCenterX) 0f else rawVidPanX
+                                                val outPanY = if (hitCenterY) 0f else rawVidPanY
+                                                val outZoom = if (abs(rawVidZoom - 1f) < 0.035f) 1f else rawVidZoom
+                                                latestOnUpdateFraming(clip.id, outZoom, outPanX, outPanY)
+                                                event.changes.forEach { if (it.positionChanged()) it.consume() }
+                                            }
+                                        }
+
+                                        ActiveGestureMode.TAP_RESET_TEXT,
+                                        ActiveGestureMode.TAP_OUTSIDE_TEXT -> Unit
+                                    }
+                                } while (event.changes.any { it.pressed })
+
+                                if (totalDragDist < 10f) {
+                                    when (activeMode) {
+                                        ActiveGestureMode.TAP_RESET_TEXT -> {
+                                            try {
+                                                hostView.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+                                            } catch (_: Throwable) {
+                                            }
+                                            latestOnResetCaptionPosition()
+                                        }
+                                        ActiveGestureMode.TAP_OUTSIDE_TEXT -> {
+                                            editLayer = PreviewEditLayer.VIDEO
+                                        }
+                                        else -> Unit
                                     }
                                 }
-                                snappedCenterX = hitCenterX
-                                snappedCenterY = hitCenterY
-
-                                val outPanX = if (hitCenterX) 0f else rawDragPanX
-                                val outPanY = if (hitCenterY) 0f else rawDragPanY
-                                val outZoom = if (abs(rawDragZoom - 1f) < 0.035f) 1f else rawDragZoom
-
-                                latestOnUpdateFraming(clip.id, outZoom, outPanX, outPanY)
                             }
                         }
                 ) {
@@ -763,7 +921,7 @@ fun PreviewPanel(
                             plan.isVoiceSynced && isPlaying -> currentTimeMs
                             else -> overlayTimeMs
                         }
-                        OverlayCanvasRenderer.drawOverlay(
+                        val drawnBounds = OverlayCanvasRenderer.drawOverlay(
                             canvas = drawContext.canvas.nativeCanvas,
                             width = size.width.toInt(),
                             height = size.height.toInt(),
@@ -784,8 +942,8 @@ fun PreviewPanel(
                             accentColorArgb = state.accentColorArgb,
                             settledPreviewOverride = settledAtRest
                         )
+                        captionBoundsHolder.bounds = drawnBounds
 
-                        // Preview-only thin outline around the active imported video's exact bounds + center snap guides
                         if (activeClip != null && size.width > 1f && size.height > 1f) {
                             val (baseX, baseY) = computeCoverBaseScales(
                                 activeClip.width,
@@ -796,7 +954,8 @@ fun PreviewPanel(
                             val vidH = size.height * baseY * activeClip.zoom
                             val centerX = size.width / 2f + activeClip.panX * size.width
                             val centerY = size.height / 2f + activeClip.panY * size.height
-                            val outlineColor = if (isAdjustingFrame) {
+                            val videoHighlighted = isAdjustingLayer && editLayer == PreviewEditLayer.VIDEO
+                            val outlineColor = if (videoHighlighted) {
                                 PinkAccent.copy(alpha = 0.85f)
                             } else {
                                 Color.White.copy(alpha = 0.34f)
@@ -805,58 +964,184 @@ fun PreviewPanel(
                                 color = outlineColor,
                                 topLeft = Offset(centerX - vidW / 2f, centerY - vidH / 2f),
                                 size = Size(vidW, vidH),
-                                style = Stroke(width = if (isAdjustingFrame) 1.6.dp.toPx() else 1.1.dp.toPx())
+                                style = Stroke(width = if (videoHighlighted) 1.6.dp.toPx() else 1.1.dp.toPx())
+                            )
+                        }
+
+                        if (editLayer == PreviewEditLayer.TEXT && !isPlaying && drawnBounds != null) {
+                            val boxColor = Color(0xFF9CEBFF)
+                            val rad = 8.dp.toPx()
+                            drawRoundRect(
+                                color = boxColor.copy(alpha = 0.92f),
+                                topLeft = Offset(drawnBounds.left, drawnBounds.top),
+                                size = Size(drawnBounds.width, drawnBounds.height),
+                                cornerRadius = CornerRadius(rad, rad),
+                                style = Stroke(width = 1.5.dp.toPx())
                             )
 
-                            if (isAdjustingFrame) {
-                                val guideStroke = 1.2.dp.toPx()
-                                if (snappedCenterX) {
-                                    drawLine(
-                                        color = PinkAccent.copy(alpha = 0.92f),
-                                        start = Offset(size.width / 2f, 0f),
-                                        end = Offset(size.width / 2f, size.height),
-                                        strokeWidth = guideStroke
-                                    )
-                                }
-                                if (snappedCenterY) {
-                                    drawLine(
-                                        color = PinkAccent.copy(alpha = 0.92f),
-                                        start = Offset(0f, size.height / 2f),
-                                        end = Offset(size.width, size.height / 2f),
-                                        strokeWidth = guideStroke
-                                    )
-                                }
+                            val resetCenter = Offset(drawnBounds.left, drawnBounds.top)
+                            val rSmall = 10.dp.toPx()
+                            drawCircle(color = Color(0xE614141C), radius = rSmall, center = resetCenter)
+                            drawCircle(
+                                color = boxColor,
+                                radius = rSmall,
+                                center = resetCenter,
+                                style = Stroke(width = 1.3.dp.toPx())
+                            )
+                            val crossR = 3.8.dp.toPx()
+                            drawLine(
+                                color = Color.White,
+                                start = Offset(resetCenter.x - crossR, resetCenter.y),
+                                end = Offset(resetCenter.x + crossR, resetCenter.y),
+                                strokeWidth = 1.4.dp.toPx(),
+                                cap = StrokeCap.Round
+                            )
+                            drawLine(
+                                color = Color.White,
+                                start = Offset(resetCenter.x, resetCenter.y - crossR),
+                                end = Offset(resetCenter.x, resetCenter.y + crossR),
+                                strokeWidth = 1.4.dp.toPx(),
+                                cap = StrokeCap.Round
+                            )
+
+                            val resizeCenter = Offset(drawnBounds.right, drawnBounds.bottom)
+                            val rBig = 11.5.dp.toPx()
+                            drawCircle(color = Color.White, radius = rBig, center = resizeCenter)
+                            drawCircle(
+                                color = Color(0xFF130B12),
+                                radius = rBig,
+                                center = resizeCenter,
+                                style = Stroke(width = 1.2.dp.toPx())
+                            )
+                            val arrowD = 4.5.dp.toPx()
+                            val arrowHead = 2.6.dp.toPx()
+                            val arrowStroke = 1.7.dp.toPx()
+                            val darkInk = Color(0xFF130B12)
+                            drawLine(
+                                color = darkInk,
+                                start = Offset(resizeCenter.x - arrowD, resizeCenter.y - arrowD),
+                                end = Offset(resizeCenter.x + arrowD, resizeCenter.y + arrowD),
+                                strokeWidth = arrowStroke,
+                                cap = StrokeCap.Round
+                            )
+                            drawLine(
+                                color = darkInk,
+                                start = Offset(resizeCenter.x - arrowD, resizeCenter.y - arrowD),
+                                end = Offset(resizeCenter.x - arrowD + arrowHead, resizeCenter.y - arrowD),
+                                strokeWidth = arrowStroke,
+                                cap = StrokeCap.Round
+                            )
+                            drawLine(
+                                color = darkInk,
+                                start = Offset(resizeCenter.x - arrowD, resizeCenter.y - arrowD),
+                                end = Offset(resizeCenter.x - arrowD, resizeCenter.y - arrowD + arrowHead),
+                                strokeWidth = arrowStroke,
+                                cap = StrokeCap.Round
+                            )
+                            drawLine(
+                                color = darkInk,
+                                start = Offset(resizeCenter.x + arrowD, resizeCenter.y + arrowD),
+                                end = Offset(resizeCenter.x + arrowD - arrowHead, resizeCenter.y + arrowD),
+                                strokeWidth = arrowStroke,
+                                cap = StrokeCap.Round
+                            )
+                            drawLine(
+                                color = darkInk,
+                                start = Offset(resizeCenter.x + arrowD, resizeCenter.y + arrowD),
+                                end = Offset(resizeCenter.x + arrowD, resizeCenter.y + arrowD - arrowHead),
+                                strokeWidth = arrowStroke,
+                                cap = StrokeCap.Round
+                            )
+                        }
+
+                        if (isAdjustingLayer) {
+                            val guideStroke = 1.2.dp.toPx()
+                            if (snappedCenterX) {
+                                drawLine(
+                                    color = PinkAccent.copy(alpha = 0.92f),
+                                    start = Offset(size.width / 2f, 0f),
+                                    end = Offset(size.width / 2f, size.height),
+                                    strokeWidth = guideStroke
+                                )
+                            }
+                            if (snappedCenterY) {
+                                drawLine(
+                                    color = PinkAccent.copy(alpha = 0.92f),
+                                    start = Offset(0f, size.height / 2f),
+                                    end = Offset(size.width, size.height / 2f),
+                                    strokeWidth = guideStroke
+                                )
                             }
                         }
                     }
                 }
             }
 
-            // Interactive Framing Bar
-            if (activeClip != null) {
-                val isModified =
-                    abs(activeClip.zoom - 1f) > 0.02f || abs(activeClip.panX) > 0.01f || abs(activeClip.panY) > 0.01f
+            // Interactive Layer & Framing Bar (works for both Video & All Captions)
+            val textModified =
+                abs(state.style.posXPercent - 50f) > 0.5f || abs(state.style.posYPercent - 50f) > 0.5f
+            val videoModified = activeClip != null &&
+                (abs(activeClip.zoom - 1f) > 0.02f || abs(activeClip.panX) > 0.01f || abs(activeClip.panY) > 0.01f)
+
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .border(1.dp, BorderDark, RoundedCornerShape(9.dp))
+                    .background(PanelAlt, RoundedCornerShape(9.dp))
+                    .padding(horizontal = 8.dp, vertical = 5.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
                 Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .border(1.dp, BorderDark, RoundedCornerShape(9.dp))
-                        .background(PanelAlt, RoundedCornerShape(9.dp))
-                        .padding(horizontal = 10.dp, vertical = 5.dp),
-                    horizontalArrangement = Arrangement.SpaceBetween,
+                    horizontalArrangement = Arrangement.spacedBy(5.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    val snapLabel = when {
+                    FramingChip("Video", highlight = editLayer == PreviewEditLayer.VIDEO) {
+                        editLayer = PreviewEditLayer.VIDEO
+                    }
+                    FramingChip("Text", highlight = editLayer == PreviewEditLayer.TEXT) {
+                        editLayer = PreviewEditLayer.TEXT
+                    }
+                    val statusLabel = when {
                         snappedCenterX && snappedCenterY -> "Centered ✓"
                         snappedCenterX -> "Center X ✓"
                         snappedCenterY -> "Center Y ✓"
-                        else -> "Pinch & drag • ${"%.2f".format(activeClip.zoom)}×"
+                        editLayer == PreviewEditLayer.TEXT -> "${state.style.fontSizePx.roundToInt()}px"
+                        activeClip != null -> "${"%.2f".format(activeClip.zoom)}×"
+                        else -> "Tap text"
                     }
                     Text(
-                        text = snapLabel,
-                        color = if (isModified || snappedCenterX || snappedCenterY) PinkAccent else TextMuted,
-                        fontSize = 11.sp,
-                        fontWeight = if (isModified || snappedCenterX || snappedCenterY) FontWeight.SemiBold else FontWeight.Normal
+                        text = statusLabel,
+                        color = if (snappedCenterX || snappedCenterY || editLayer == PreviewEditLayer.TEXT) PinkAccent else TextMuted,
+                        fontSize = 10.sp,
+                        fontWeight = FontWeight.SemiBold
                     )
+                }
+
+                if (editLayer == PreviewEditLayer.TEXT) {
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(5.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        FramingChip("A-") {
+                            onUpdateCaptionTransform(
+                                state.style.posXPercent,
+                                state.style.posYPercent,
+                                (state.style.fontSizePx - 10f).coerceIn(48f, 240f)
+                            )
+                        }
+                        FramingChip("A+") {
+                            onUpdateCaptionTransform(
+                                state.style.posXPercent,
+                                state.style.posYPercent,
+                                (state.style.fontSizePx + 10f).coerceIn(48f, 240f)
+                            )
+                        }
+                        FramingChip("Center", highlight = textModified) {
+                            onResetCaptionPosition()
+                        }
+                    }
+                } else if (activeClip != null) {
                     Row(
                         horizontalArrangement = Arrangement.spacedBy(5.dp),
                         verticalAlignment = Alignment.CenterVertically
@@ -868,7 +1153,7 @@ fun PreviewPanel(
                             onUpdateFraming(activeClip.id, (activeClip.zoom + 0.15f).coerceIn(0.25f, 4f), activeClip.panX, activeClip.panY)
                         }
                         FramingChip("Fit") { onFitFraming(activeClip.id) }
-                        FramingChip("Reset", highlight = isModified) { onResetFraming(activeClip.id) }
+                        FramingChip("Reset", highlight = videoModified) { onResetFraming(activeClip.id) }
                     }
                 }
             }
@@ -999,7 +1284,7 @@ private fun FramingChip(
     Box(
         modifier = Modifier
             .clip(RoundedCornerShape(5.dp))
-            .background(if (highlight) PinkAccent.copy(alpha = 0.18f) else BgDark)
+            .background(if (highlight) PinkAccent.copy(alpha = 0.22f) else BgDark)
             .border(1.dp, if (highlight) PinkAccent else BorderDark, RoundedCornerShape(5.dp))
             .clickable { onClick() }
             .padding(horizontal = 7.dp, vertical = 3.dp)

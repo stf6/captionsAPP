@@ -6,6 +6,7 @@ import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.LinearGradient
 import android.graphics.Paint
+import android.graphics.Path
 import android.graphics.RadialGradient
 import android.graphics.RectF
 import android.graphics.Shader
@@ -31,10 +32,23 @@ import kotlin.math.roundToInt
 import kotlin.math.roundToLong
 import kotlin.math.sin
 
-// Shared WYSIWYG Canvas renderer used by live Compose preview (with GPU AGSL Hypno overlay)
+// Shared WYSIWYG Canvas renderer used by live Compose preview (with interactive caption bounds)
 // AND Media3 Transformer BitmapOverlay export (where Hypno runs directly via OpenGL HypnoGlEffect).
-// Supports CapCut & Filmora-style Text Designs and 60fps Text Animations identically across preview & export.
+// Supports CapCut & Filmora-style Text Designs (Cyber Neon, Inflated 3D, Typing Title, TV Retro RGB,
+// Luminescent Mist, Love Hearts, Bold Sticker, Gradient, 3D Pop) identically across preview & export.
 object OverlayCanvasRenderer {
+
+    data class CaptionBounds(
+        val left: Float,
+        val top: Float,
+        val right: Float,
+        val bottom: Float
+    ) {
+        val width: Float get() = (right - left).coerceAtLeast(1f)
+        val height: Float get() = (bottom - top).coerceAtLeast(1f)
+        val centerX: Float get() = (left + right) * 0.5f
+        val centerY: Float get() = (top + bottom) * 0.5f
+    }
 
     private data class WordRenderInput(
         val word: StyledWord,
@@ -75,10 +89,10 @@ object OverlayCanvasRenderer {
         activeWordHighlight: Boolean = false,
         accentColorArgb: Int = Color.WHITE,
         settledPreviewOverride: Boolean = false
-    ) {
+    ): CaptionBounds? {
         val w = width.toFloat()
         val h = height.toFloat()
-        if (w <= 0f || h <= 0f) return
+        if (w <= 0f || h <= 0f) return null
 
         // 1. Soft background dim
         if (style.dimBackground) {
@@ -138,7 +152,7 @@ object OverlayCanvasRenderer {
         }
 
         if (isVoiceSynced) {
-            val seg = voiceSegment ?: return
+            val seg = voiceSegment ?: return null
             val segDurMs = max(200L, seg.endMs - seg.startMs)
             val segLocalMs = if (settledPreviewOverride) segDurMs else max(0L, globalTimeMs - seg.startMs)
             val inputs = seg.words.map { stw ->
@@ -153,7 +167,7 @@ object OverlayCanvasRenderer {
                 )
             }
             if (inputs.isNotEmpty()) {
-                drawCaptionWords(
+                return drawCaptionWords(
                     canvas = canvas,
                     w = w,
                     h = h,
@@ -165,10 +179,13 @@ object OverlayCanvasRenderer {
                     fontOption = fontOption,
                     focus = focus,
                     localTimeMs = segLocalMs,
+                    segmentDurationMs = segDurMs,
                     globalTimeSec = globalTimeMs / 1000f,
-                    accentColorArgb = accentColorArgb
+                    accentColorArgb = accentColorArgb,
+                    settledPreviewOverride = settledPreviewOverride
                 )
             }
+            return null
         } else {
             val words = active?.entry?.words ?: previewWordsFallback
             val segDurMs = active?.entry?.durationMs ?: 1000L
@@ -198,7 +215,7 @@ object OverlayCanvasRenderer {
                     )
                 }
 
-                drawCaptionWords(
+                return drawCaptionWords(
                     canvas = canvas,
                     w = w,
                     h = h,
@@ -210,10 +227,13 @@ object OverlayCanvasRenderer {
                     fontOption = fontOption,
                     focus = focus,
                     localTimeMs = localMs,
+                    segmentDurationMs = segDurMs,
                     globalTimeSec = globalTimeMs / 1000f,
-                    accentColorArgb = accentColorArgb
+                    accentColorArgb = accentColorArgb,
+                    settledPreviewOverride = settledPreviewOverride
                 )
             }
+            return null
         }
     }
 
@@ -305,7 +325,7 @@ object OverlayCanvasRenderer {
                 canvas.drawCircle(0f, 0f, dotR, fillPaint)
 
                 val ringPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                    style = Paint.Style.STROKE
+                    this.style = Paint.Style.STROKE
                     strokeWidth = max(2f, 5f * scaleFactor)
                     color = Color.argb(230, r, g, b)
                 }
@@ -315,7 +335,7 @@ object OverlayCanvasRenderer {
             FocusMode.RING -> {
                 val outerR = size * 0.44f
                 val outerPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                    style = Paint.Style.STROKE
+                    this.style = Paint.Style.STROKE
                     strokeWidth = max(2f, 6f * scaleFactor)
                     color = Color.argb(242, r, g, b)
                     setShadowLayer(max(4f, 18f * scaleFactor), 0f, 0f, Color.argb(180, r, g, b))
@@ -323,7 +343,7 @@ object OverlayCanvasRenderer {
                 canvas.drawCircle(0f, 0f, outerR, outerPaint)
 
                 val midPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                    style = Paint.Style.STROKE
+                    this.style = Paint.Style.STROKE
                     strokeWidth = max(1.5f, 3f * scaleFactor)
                     color = Color.argb(205, 255, 255, 255)
                 }
@@ -374,6 +394,46 @@ object OverlayCanvasRenderer {
         return Color.argb(a, Color.red(argb), Color.green(argb), Color.blue(argb))
     }
 
+    private fun drawMiniHeart(
+        canvas: Canvas,
+        cx: Float,
+        cy: Float,
+        radius: Float,
+        colorArgb: Int,
+        alpha: Float,
+        tiltDeg: Float = 0f
+    ) {
+        if (alpha <= 0.01f || radius <= 1f) return
+        val path = Path().apply {
+            moveTo(0f, radius * 0.72f)
+            cubicTo(-radius * 1.15f, radius * 0.05f, -radius * 1.05f, -radius * 0.88f, 0f, -radius * 0.30f)
+            cubicTo(radius * 1.05f, -radius * 0.88f, radius * 1.15f, radius * 0.05f, 0f, radius * 0.72f)
+            close()
+        }
+        canvas.save()
+        canvas.translate(cx, cy)
+        if (tiltDeg != 0f) canvas.rotate(tiltDeg)
+        val glowPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = multiplyAlpha(colorArgb, 0.35f * alpha)
+            this.style = Paint.Style.FILL
+        }
+        canvas.drawCircle(0f, 0f, radius * 1.35f, glowPaint)
+
+        val fillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = multiplyAlpha(colorArgb, alpha)
+            this.style = Paint.Style.FILL
+            setShadowLayer(radius * 0.5f, 0f, 0f, multiplyAlpha(colorArgb, 0.75f * alpha))
+        }
+        canvas.drawPath(path, fillPaint)
+
+        val highlightPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.argb((180 * alpha).roundToInt().coerceIn(0, 255), 255, 255, 255)
+            this.style = Paint.Style.FILL
+        }
+        canvas.drawCircle(-radius * 0.32f, -radius * 0.25f, radius * 0.17f, highlightPaint)
+        canvas.restore()
+    }
+
     private fun drawCaptionWords(
         canvas: Canvas,
         w: Float,
@@ -386,9 +446,11 @@ object OverlayCanvasRenderer {
         fontOption: FontOption?,
         focus: FocusPointConfig,
         localTimeMs: Long,
+        segmentDurationMs: Long,
         globalTimeSec: Float,
-        accentColorArgb: Int
-    ) {
+        accentColorArgb: Int,
+        settledPreviewOverride: Boolean
+    ): CaptionBounds {
         val fontSize = max(14f, captionStyle.fontSizePx * scaleFactor)
         val regularTypeface = FontManager.resolveTypeface(context, fontOption, captionStyle.isBold, captionStyle.isItalic)
         val italicTypeface = FontManager.resolveTypeface(context, fontOption, captionStyle.isBold, true)
@@ -440,9 +502,11 @@ object OverlayCanvasRenderer {
 
         val lineHeight = fontSize * 1.22f
         val totalTextHeight = lines.size * lineHeight
+        val maxVisualLineW = lines.maxOfOrNull { it.width } ?: (fontSize * 2f)
+        val scaledHalfTextW = (maxVisualLineW * fitScale) / 2f
         val scaledHalfTextH = (totalTextHeight * fitScale) / 2f
 
-        val centerX = w / 2f
+        val centerX = (captionStyle.posXPercent / 100f) * w
         var centerY = (captionStyle.posYPercent / 100f) * h
 
         if (focus.enabled) {
@@ -454,6 +518,15 @@ object OverlayCanvasRenderer {
             val maxY = h - scaledHalfTextH - 28f * scaleFactor
             centerY = min(max(desiredY, minY), max(minY, maxY))
         }
+
+        val padBoxX = max(14f * scaleFactor, fontSize * fitScale * 0.24f)
+        val padBoxY = max(10f * scaleFactor, fontSize * fitScale * 0.16f)
+        val reportedBounds = CaptionBounds(
+            left = centerX - scaledHalfTextW - padBoxX,
+            top = centerY - scaledHalfTextH - padBoxY,
+            right = centerX + scaledHalfTextW + padBoxX,
+            bottom = centerY + scaledHalfTextH + padBoxY
+        )
 
         var blockScale = 1f
         var blockOffsetY = 0f
@@ -481,7 +554,16 @@ object OverlayCanvasRenderer {
             else -> Unit
         }
 
-        if (blockAlpha <= 0.01f) return
+        if (blockAlpha <= 0.01f) return reportedBounds
+
+        val totalCharsInBlock = wordInputs.sumOf { it.word.displayText.length }.coerceAtLeast(1)
+        val typewriterCharsAllowed: Int = if (effectiveAnim == TextAnimationType.TYPEWRITER && !settledPreviewOverride) {
+            val typeDur = min(max(320f, segmentDurationMs * 0.68f), 900f)
+            val frac = (localTimeMs.toFloat() / typeDur).coerceIn(0f, 1f)
+            max(1, (frac * totalCharsInBlock).roundToInt())
+        } else {
+            Int.MAX_VALUE
+        }
 
         val intensity = (captionStyle.designIntensity / 100f).coerceIn(0.15f, 1.0f)
         val fm = measurePaint.fontMetrics
@@ -494,15 +576,41 @@ object OverlayCanvasRenderer {
             canvas.scale(totalScale, totalScale)
         }
 
+        // Back-layer decorative glow for LUMINESCENT & LOVE_HEARTS
+        if (captionStyle.designStyle == TextDesignStyle.LUMINESCENT) {
+            val mistRx = max(fontSize * 1.4f, maxVisualLineW * 0.68f)
+            val mistRy = max(fontSize * 0.9f, totalTextHeight * 0.85f)
+            val mistR = max(mistRx, mistRy)
+            val mistColor = if (accentColorArgb == COLOR_WHITE_ARGB) 0xFFAEDDFF.toInt() else accentColorArgb
+            val pulse = 0.88f + 0.12f * sin(globalTimeSec * 2.6f)
+            val mistPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                shader = RadialGradient(
+                    0f,
+                    0f,
+                    mistR,
+                    intArrayOf(
+                        multiplyAlpha(mistColor, (0.28f + 0.24f * intensity) * pulse * blockAlpha),
+                        multiplyAlpha(mistColor, 0.10f * pulse * blockAlpha),
+                        Color.TRANSPARENT
+                    ),
+                    floatArrayOf(0.05f, 0.55f, 1f),
+                    Shader.TileMode.CLAMP
+                )
+            }
+            canvas.save()
+            canvas.scale(1f, (mistRy / mistR).coerceIn(0.42f, 1f))
+            canvas.drawCircle(0f, 0f, mistR, mistPaint)
+            canvas.restore()
+        }
+
         // Frosted Glass Pill background behind the entire caption block
         if (captionStyle.designStyle == TextDesignStyle.GLASS_PILL) {
-            val maxW = lines.maxOfOrNull { it.width } ?: 0f
             val padX = fontSize * 0.42f
             val padY = fontSize * 0.24f
             val rect = RectF(
-                -maxW / 2f - padX,
+                -maxVisualLineW / 2f - padX,
                 -totalTextHeight / 2f - padY,
-                maxW / 2f + padX,
+                maxVisualLineW / 2f + padX,
                 totalTextHeight / 2f + padY
             )
             val cornerR = fontSize * 0.30f
@@ -533,13 +641,30 @@ object OverlayCanvasRenderer {
         val shadowAlpha = ((captionStyle.shadowStrength / 100f) * 165f * blockAlpha).roundToInt().coerceIn(0, 255)
         val gradTheme = captionStyle.gradientTheme
 
+        var charsEmittedSoFar = 0
+        var cursorDrawX = 0f
+        var cursorDrawY = 0f
+        var drewAnyTypewriterChar = false
+
         lines.forEachIndexed { lineIdx, line ->
             val yCenter = -totalTextHeight / 2f + lineHeight * (lineIdx + 0.5f)
             var x = -line.width / 2f
 
             line.words.forEachIndexed { wIdx, mw ->
                 val wordInput = mw.input
-                val wordText = wordInput.word.displayText
+                val fullWordText = wordInput.word.displayText
+
+                val wordText: String = if (effectiveAnim == TextAnimationType.TYPEWRITER && !settledPreviewOverride) {
+                    val remaining = typewriterCharsAllowed - charsEmittedSoFar
+                    charsEmittedSoFar += fullWordText.length
+                    when {
+                        remaining <= 0 -> ""
+                        remaining >= fullWordText.length -> fullWordText
+                        else -> fullWordText.substring(0, remaining)
+                    }
+                } else {
+                    fullWordText
+                }
 
                 var wordScale = 1f
                 var wordAlpha = blockAlpha
@@ -568,7 +693,7 @@ object OverlayCanvasRenderer {
                     else -> Unit
                 }
 
-                if (wordAlpha > 0.01f) {
+                if (wordAlpha > 0.01f && wordText.isNotEmpty()) {
                     val baseColor = wordInput.overrideColorArgb ?: wordInput.word.colorArgb
                     val wordCenterX = x + mw.width / 2f
                     val drawBaselineY = yCenter + baselineOffset
@@ -653,22 +778,22 @@ object OverlayCanvasRenderer {
                         TextDesignStyle.NEON -> {
                             val glowColor = if (baseColor == COLOR_WHITE_ARGB) accentColorArgb else baseColor
                             textPaint.style = Paint.Style.STROKE
-                            textPaint.strokeWidth = max(4f, fontSize * (0.14f + 0.14f * intensity))
-                            textPaint.color = multiplyAlpha(glowColor, 0.24f * wordAlpha)
+                            textPaint.strokeWidth = max(4f, fontSize * (0.16f + 0.16f * intensity))
+                            textPaint.color = multiplyAlpha(glowColor, 0.28f * wordAlpha)
                             canvas.drawText(wordText, x, drawBaselineY, textPaint)
 
-                            textPaint.strokeWidth = max(2f, fontSize * (0.07f + 0.06f * intensity))
-                            textPaint.color = multiplyAlpha(glowColor, 0.52f * wordAlpha)
+                            textPaint.strokeWidth = max(2f, fontSize * (0.075f + 0.065f * intensity))
+                            textPaint.color = multiplyAlpha(glowColor, 0.62f * wordAlpha)
                             canvas.drawText(wordText, x, drawBaselineY, textPaint)
 
                             textPaint.style = Paint.Style.FILL
                             textPaint.setShadowLayer(
-                                max(4f, (18f + 22f * intensity) * scaleFactor),
+                                max(5f, (22f + 24f * intensity) * scaleFactor),
                                 0f,
                                 0f,
-                                multiplyAlpha(glowColor, 0.9f * wordAlpha)
+                                multiplyAlpha(glowColor, 0.96f * wordAlpha)
                             )
-                            val coreColor = if (baseColor == COLOR_WHITE_ARGB) Color.WHITE else blendTowardWhite(baseColor, 0.42f)
+                            val coreColor = if (baseColor == COLOR_WHITE_ARGB) Color.WHITE else blendTowardWhite(baseColor, 0.56f)
                             textPaint.color = multiplyAlpha(coreColor, wordAlpha)
                             canvas.drawText(wordText, x, drawBaselineY, textPaint)
                         }
@@ -730,6 +855,123 @@ object OverlayCanvasRenderer {
                             textPaint.color = multiplyAlpha(baseColor, wordAlpha)
                             canvas.drawText(wordText, x, drawBaselineY, textPaint)
                         }
+
+                        TextDesignStyle.INFLATED_3D -> {
+                            // Puffy glossy 3D bubble look (Filmora "Inflated" style)
+                            val bubbleTone = if (baseColor == COLOR_WHITE_ARGB) accentColorArgb else baseColor
+                            val deepShade = darkenColor(bubbleTone, 0.42f)
+                            val midTone = blendTowardWhite(bubbleTone, 0.14f)
+                            val topSpec = blendTowardWhite(bubbleTone, 0.72f)
+                            val puffDepth = max(3f, fontSize * (0.045f + 0.035f * intensity))
+
+                            // Soft bottom cushion shadow
+                            textPaint.style = Paint.Style.FILL_AND_STROKE
+                            textPaint.strokeWidth = max(3f, fontSize * 0.085f)
+                            textPaint.color = multiplyAlpha(deepShade, 0.94f * wordAlpha)
+                            textPaint.setShadowLayer(
+                                max(4f, 16f * scaleFactor),
+                                0f,
+                                max(3f, puffDepth * 1.15f),
+                                Color.argb((175 * wordAlpha).roundToInt().coerceIn(0, 255), 10, 6, 16)
+                            )
+                            canvas.drawText(wordText, x, drawBaselineY + puffDepth * 0.7f, textPaint)
+
+                            // Puffy vertical balloon gradient body
+                            textPaint.clearShadowLayer()
+                            textPaint.style = Paint.Style.FILL_AND_STROKE
+                            textPaint.strokeWidth = max(2f, fontSize * 0.055f)
+                            textPaint.shader = LinearGradient(
+                                x,
+                                yCenter - fontSize * 0.52f,
+                                x,
+                                yCenter + fontSize * 0.56f,
+                                intArrayOf(
+                                    multiplyAlpha(topSpec, wordAlpha),
+                                    multiplyAlpha(midTone, wordAlpha),
+                                    multiplyAlpha(darkenColor(bubbleTone, 0.74f), wordAlpha)
+                                ),
+                                floatArrayOf(0f, 0.46f, 1f),
+                                Shader.TileMode.CLAMP
+                            )
+                            textPaint.color = Color.WHITE
+                            canvas.drawText(wordText, x, drawBaselineY, textPaint)
+
+                            // Crisp specular inner highlight on upper edge
+                            textPaint.shader = null
+                            textPaint.style = Paint.Style.FILL
+                            textPaint.color = Color.argb((88 * intensity * wordAlpha).roundToInt().coerceIn(0, 140), 255, 255, 255)
+                            canvas.drawText(wordText, x, drawBaselineY - max(1.5f, fontSize * 0.022f), textPaint)
+                        }
+
+                        TextDesignStyle.TV_RETRO -> {
+                            // Classic VHS / CRT chromatic RGB split + subtle analog jitter
+                            val jitter = sin(globalTimeSec * 22f + mw.positionInSegment * 1.9f) * 1.4f * scaleFactor
+                            val split = max(2.5f, fontSize * (0.028f + 0.032f * intensity))
+
+                            textPaint.style = Paint.Style.FILL
+                            textPaint.color = Color.argb((210 * wordAlpha).roundToInt().coerceIn(0, 255), 34, 240, 255)
+                            canvas.drawText(wordText, x - split + jitter, drawBaselineY, textPaint)
+
+                            textPaint.color = Color.argb((210 * wordAlpha).roundToInt().coerceIn(0, 255), 255, 52, 132)
+                            canvas.drawText(wordText, x + split - jitter, drawBaselineY + split * 0.25f, textPaint)
+
+                            textPaint.setShadowLayer(
+                                max(2f, 10f * scaleFactor),
+                                0f,
+                                0f,
+                                Color.argb((140 * wordAlpha).roundToInt().coerceIn(0, 255), 255, 255, 255)
+                            )
+                            textPaint.color = multiplyAlpha(baseColor, wordAlpha)
+                            canvas.drawText(wordText, x, drawBaselineY, textPaint)
+                        }
+
+                        TextDesignStyle.LUMINESCENT -> {
+                            // Ethereal soft luminous mist halo + pearlescent core
+                            val glowTint = if (baseColor == COLOR_WHITE_ARGB) accentColorArgb else baseColor
+                            val pulse = 0.85f + 0.15f * sin(globalTimeSec * 3.1f + mw.positionInSegment)
+
+                            textPaint.style = Paint.Style.STROKE
+                            textPaint.strokeWidth = max(4f, fontSize * (0.18f + 0.14f * intensity))
+                            textPaint.color = multiplyAlpha(glowTint, 0.20f * pulse * wordAlpha)
+                            canvas.drawText(wordText, x, drawBaselineY, textPaint)
+
+                            textPaint.style = Paint.Style.FILL
+                            textPaint.setShadowLayer(
+                                max(6f, (26f + 22f * intensity) * scaleFactor),
+                                0f,
+                                0f,
+                                multiplyAlpha(glowTint, 0.92f * pulse * wordAlpha)
+                            )
+                            textPaint.color = multiplyAlpha(blendTowardWhite(baseColor, 0.72f), wordAlpha)
+                            canvas.drawText(wordText, x, drawBaselineY, textPaint)
+                        }
+
+                        TextDesignStyle.LOVE_HEARTS -> {
+                            // Romantic Filmora-style look: glossy rose rim + crisp white/pink core + floating hearts
+                            val roseColor = if (baseColor == COLOR_WHITE_ARGB) accentColorArgb else baseColor
+                            textPaint.style = Paint.Style.STROKE
+                            textPaint.strokeWidth = max(3f, fontSize * (0.075f + 0.065f * intensity))
+                            textPaint.color = multiplyAlpha(roseColor, 0.90f * wordAlpha)
+                            textPaint.setShadowLayer(
+                                max(4f, 18f * scaleFactor),
+                                0f,
+                                max(1f, 3f * scaleFactor),
+                                multiplyAlpha(roseColor, 0.78f * wordAlpha)
+                            )
+                            canvas.drawText(wordText, x, drawBaselineY, textPaint)
+
+                            textPaint.clearShadowLayer()
+                            textPaint.style = Paint.Style.FILL
+                            textPaint.color = multiplyAlpha(Color.WHITE, wordAlpha)
+                            canvas.drawText(wordText, x, drawBaselineY, textPaint)
+                        }
+                    }
+
+                    if (effectiveAnim == TextAnimationType.TYPEWRITER) {
+                        val typedW = textPaint.measureText(wordText)
+                        cursorDrawX = x + typedW + fontSize * 0.05f
+                        cursorDrawY = yCenter
+                        drewAnyTypewriterChar = true
                     }
 
                     canvas.restore()
@@ -739,7 +981,53 @@ object OverlayCanvasRenderer {
             }
         }
 
+        // Blinking typewriter caret bar for Typing Title animation
+        if (effectiveAnim == TextAnimationType.TYPEWRITER && drewAnyTypewriterChar) {
+            val blinkOn = settledPreviewOverride || ((globalTimeSec * 3.2f).toInt() % 2 == 0)
+            if (blinkOn) {
+                val caretPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                    color = multiplyAlpha(accentColorArgb, blockAlpha)
+                    this.style = Paint.Style.FILL
+                }
+                val cw = max(2.5f, fontSize * 0.065f)
+                val ch = fontSize * 0.88f
+                canvas.drawRoundRect(
+                    RectF(cursorDrawX, cursorDrawY - ch / 2f, cursorDrawX + cw, cursorDrawY + ch / 2f),
+                    cw * 0.5f,
+                    cw * 0.5f,
+                    caretPaint
+                )
+            }
+        }
+
+        // Decorative floating hearts around the caption block for LOVE_HEARTS style
+        if (captionStyle.designStyle == TextDesignStyle.LOVE_HEARTS) {
+            val heartColor = if (accentColorArgb == COLOR_WHITE_ARGB) 0xFFFF6CA8.toInt() else accentColorArgb
+            val hRad = max(6f, fontSize * (0.14f + 0.06f * intensity))
+            val bob1 = sin(globalTimeSec * 3.0f) * hRad * 0.35f
+            val bob2 = cos(globalTimeSec * 2.5f + 1.1f) * hRad * 0.35f
+            drawMiniHeart(
+                canvas = canvas,
+                cx = maxVisualLineW / 2f + hRad * 0.7f,
+                cy = -totalTextHeight / 2f - hRad * 0.1f + bob1,
+                radius = hRad,
+                colorArgb = heartColor,
+                alpha = blockAlpha,
+                tiltDeg = 14f
+            )
+            drawMiniHeart(
+                canvas = canvas,
+                cx = -maxVisualLineW / 2f - hRad * 0.75f,
+                cy = totalTextHeight / 2f - hRad * 0.2f + bob2,
+                radius = hRad * 0.76f,
+                colorArgb = blendTowardWhite(heartColor, 0.25f),
+                alpha = blockAlpha * 0.9f,
+                tiltDeg = -16f
+            )
+        }
+
         canvas.restore()
+        return reportedBounds
     }
 
     private fun blendTowardWhite(argb: Int, amount: Float): Int {

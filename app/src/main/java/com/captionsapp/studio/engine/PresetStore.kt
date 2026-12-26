@@ -94,6 +94,7 @@ object PresetStore {
             put("isBold", p.style.isBold)
             put("isItalic", p.style.isItalic)
             put("fontSizePx", p.style.fontSizePx.toDouble())
+            put("posXPercent", p.style.posXPercent.toDouble())
             put("posYPercent", p.style.posYPercent.toDouble())
             put("shadowStrength", p.style.shadowStrength.toDouble())
             put("letterSpacingEm", p.style.letterSpacingEm.toDouble())
@@ -156,7 +157,8 @@ object PresetStore {
                 isBold = s.optBoolean("isBold", false),
                 isItalic = s.optBoolean("isItalic", false),
                 fontSizePx = s.optDouble("fontSizePx", 128.0).toFloat().coerceIn(48f, 240f),
-                posYPercent = s.optDouble("posYPercent", 50.0).toFloat().coerceIn(15f, 85f),
+                posXPercent = s.optDouble("posXPercent", 50.0).toFloat().coerceIn(10f, 90f),
+                posYPercent = s.optDouble("posYPercent", 50.0).toFloat().coerceIn(10f, 90f),
                 shadowStrength = s.optDouble("shadowStrength", 35.0).toFloat().coerceIn(0f, 100f),
                 letterSpacingEm = s.optDouble("letterSpacingEm", -0.01).toFloat().coerceIn(-0.08f, 0.25f),
                 popAnim = legacyPop,

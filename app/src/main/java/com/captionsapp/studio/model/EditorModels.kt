@@ -116,7 +116,11 @@ enum class TextDesignStyle(val label: String) {
     GLASS_PILL("Frosted Pill"),
     HIGHLIGHT_BOX("Accent Box"),
     GRADIENT("Gradient Fill"),
-    DEPTH_3D("3D Pop")
+    DEPTH_3D("3D Pop"),
+    INFLATED_3D("Inflated 3D"),
+    TV_RETRO("TV Retro"),
+    LUMINESCENT("Luminescent"),
+    LOVE_HEARTS("Love Hearts")
 }
 
 enum class TextAnimationType(val label: String) {
@@ -124,6 +128,7 @@ enum class TextAnimationType(val label: String) {
     POP("Spring Bounce"),
     SLIDE_UP("Slide Up"),
     BLUR_REVEAL("Blur Reveal"),
+    TYPEWRITER("Typing Title"),
     WORD_REVEAL("Word Reveal"),
     KARAOKE_POP("Karaoke Pop"),
     FLOAT_WAVE("Soft Wave")
@@ -141,6 +146,171 @@ enum class TextGradientTheme(
     MINT_AURORA("Mint → Sky", 0xFFA6FFCB.toInt(), 0xFF56F0E0.toInt(), 0xFF6BA8FF.toInt()),
     ROSE_PEARL("Pearl → Rose", 0xFFFFFFFF.toInt(), 0xFFFFD1F3.toInt(), 0xFFF47AD4.toInt())
 }
+
+data class TextTemplatePreset(
+    val id: String,
+    val label: String,
+    val category: String,
+    val sampleText: String,
+    val designStyle: TextDesignStyle,
+    val animationType: TextAnimationType,
+    val isBold: Boolean,
+    val isItalic: Boolean = false,
+    val preferredFontId: String? = null,
+    val designIntensity: Float = 72f,
+    val accentColorArgb: Int? = null,
+    val gradientTheme: TextGradientTheme? = null,
+    val preferredCase: TextCaseMode? = null
+)
+
+val FILMORA_TEXT_TEMPLATES: List<TextTemplatePreset> = listOf(
+    TextTemplatePreset(
+        id = "tpl_winter_neon",
+        label = "Cyber Neon Glow",
+        category = "Glow",
+        sampleText = "WINTER",
+        designStyle = TextDesignStyle.NEON,
+        animationType = TextAnimationType.BLUR_REVEAL,
+        isBold = true,
+        isItalic = true,
+        preferredFontId = "system_sans",
+        designIntensity = 86f,
+        accentColorArgb = 0xFF47F0FF.toInt(),
+        preferredCase = TextCaseMode.UPPER
+    ),
+    TextTemplatePreset(
+        id = "tpl_inflated_3d",
+        label = "Inflated 3D",
+        category = "3D",
+        sampleText = "Inflated",
+        designStyle = TextDesignStyle.INFLATED_3D,
+        animationType = TextAnimationType.POP,
+        isBold = true,
+        preferredFontId = "system_sans",
+        designIntensity = 80f,
+        accentColorArgb = 0xFFFF78B8.toInt()
+    ),
+    TextTemplatePreset(
+        id = "tpl_typing_title",
+        label = "Typing Title",
+        category = "Viral",
+        sampleText = "Typing Title.",
+        designStyle = TextDesignStyle.CLEAN,
+        animationType = TextAnimationType.TYPEWRITER,
+        isBold = true,
+        preferredFontId = "libre_baskerville",
+        designIntensity = 60f
+    ),
+    TextTemplatePreset(
+        id = "tpl_tv_retro",
+        label = "TV Retro RGB",
+        category = "Retro",
+        sampleText = "TV Retro",
+        designStyle = TextDesignStyle.TV_RETRO,
+        animationType = TextAnimationType.SLIDE_UP,
+        isBold = true,
+        preferredFontId = "dm_serif",
+        designIntensity = 78f
+    ),
+    TextTemplatePreset(
+        id = "tpl_luminescent",
+        label = "Luminescent Mist",
+        category = "Glow",
+        sampleText = "Luminescent",
+        designStyle = TextDesignStyle.LUMINESCENT,
+        animationType = TextAnimationType.BLUR_REVEAL,
+        isBold = false,
+        preferredFontId = "cormorant",
+        designIntensity = 76f,
+        accentColorArgb = 0xFFDDEEFF.toInt()
+    ),
+    TextTemplatePreset(
+        id = "tpl_love_hearts",
+        label = "Love Hearts",
+        category = "Love",
+        sampleText = "Love",
+        designStyle = TextDesignStyle.LOVE_HEARTS,
+        animationType = TextAnimationType.FLOAT_WAVE,
+        isBold = false,
+        isItalic = true,
+        preferredFontId = "playfair",
+        designIntensity = 76f,
+        accentColorArgb = 0xFFFF6CA8.toInt()
+    ),
+    TextTemplatePreset(
+        id = "tpl_gold_glow",
+        label = "Warm Glow Title",
+        category = "Glow",
+        sampleText = "Glow Title",
+        designStyle = TextDesignStyle.NEON,
+        animationType = TextAnimationType.POP,
+        isBold = true,
+        preferredFontId = "system_sans",
+        designIntensity = 82f,
+        accentColorArgb = 0xFFFFD84D.toInt()
+    ),
+    TextTemplatePreset(
+        id = "tpl_sticker_pop",
+        label = "Bold Sticker Pop",
+        category = "Viral",
+        sampleText = "BOLD POP",
+        designStyle = TextDesignStyle.OUTLINE,
+        animationType = TextAnimationType.KARAOKE_POP,
+        isBold = true,
+        preferredFontId = "system_sans",
+        designIntensity = 78f,
+        accentColorArgb = 0xFFFFE066.toInt(),
+        preferredCase = TextCaseMode.UPPER
+    ),
+    TextTemplatePreset(
+        id = "tpl_accent_karaoke",
+        label = "Accent Box",
+        category = "Viral",
+        sampleText = "Highlight",
+        designStyle = TextDesignStyle.HIGHLIGHT_BOX,
+        animationType = TextAnimationType.KARAOKE_POP,
+        isBold = true,
+        preferredFontId = "system_sans",
+        designIntensity = 76f,
+        accentColorArgb = COLOR_PINK_ARGB
+    ),
+    TextTemplatePreset(
+        id = "tpl_depth_3d_slide",
+        label = "3D Depth Hook",
+        category = "3D",
+        sampleText = "3D POP",
+        designStyle = TextDesignStyle.DEPTH_3D,
+        animationType = TextAnimationType.SLIDE_UP,
+        isBold = true,
+        preferredFontId = "system_sans",
+        designIntensity = 80f,
+        accentColorArgb = 0xFFB98BFF.toInt(),
+        preferredCase = TextCaseMode.UPPER
+    ),
+    TextTemplatePreset(
+        id = "tpl_gradient_wave",
+        label = "Dream Gradient",
+        category = "Glow",
+        sampleText = "Dreamy",
+        designStyle = TextDesignStyle.GRADIENT,
+        animationType = TextAnimationType.FLOAT_WAVE,
+        isBold = false,
+        preferredFontId = "playfair",
+        designIntensity = 72f,
+        gradientTheme = TextGradientTheme.PINK_LAVENDER
+    ),
+    TextTemplatePreset(
+        id = "tpl_frosted_pill",
+        label = "Frosted Glass",
+        category = "Viral",
+        sampleText = "Glass Pill",
+        designStyle = TextDesignStyle.GLASS_PILL,
+        animationType = TextAnimationType.WORD_REVEAL,
+        isBold = false,
+        preferredFontId = "system_sans",
+        designIntensity = 68f
+    )
+)
 
 enum class TransitionType(val label: String) {
     NONE("Hard Cut"),
@@ -291,6 +461,7 @@ val BUILTIN_STYLE_PRESETS: List<StylePreset> = listOf(
             isBold = false,
             isItalic = false,
             fontSizePx = 128f,
+            posXPercent = 50f,
             posYPercent = 50f,
             shadowStrength = 40f,
             letterSpacingEm = -0.01f,
@@ -337,6 +508,7 @@ val BUILTIN_STYLE_PRESETS: List<StylePreset> = listOf(
             isBold = true,
             isItalic = false,
             fontSizePx = 112f,
+            posXPercent = 50f,
             posYPercent = 54f,
             shadowStrength = 55f,
             letterSpacingEm = 0.01f,
@@ -366,6 +538,7 @@ val BUILTIN_STYLE_PRESETS: List<StylePreset> = listOf(
             isBold = false,
             isItalic = false,
             fontSizePx = 118f,
+            posXPercent = 50f,
             posYPercent = 52f,
             shadowStrength = 45f,
             letterSpacingEm = 0.0f,
@@ -395,6 +568,7 @@ val BUILTIN_STYLE_PRESETS: List<StylePreset> = listOf(
             isBold = false,
             isItalic = false,
             fontSizePx = 114f,
+            posXPercent = 50f,
             posYPercent = 50f,
             shadowStrength = 38f,
             letterSpacingEm = -0.01f,
@@ -442,6 +616,7 @@ val BUILTIN_STYLE_PRESETS: List<StylePreset> = listOf(
             isBold = false,
             isItalic = true,
             fontSizePx = 136f,
+            posXPercent = 50f,
             posYPercent = 50f,
             shadowStrength = 50f,
             letterSpacingEm = 0.01f,
@@ -575,6 +750,7 @@ data class CaptionStyle(
     val isBold: Boolean = false,
     val isItalic: Boolean = false,
     val fontSizePx: Float = 128f,
+    val posXPercent: Float = 50f,
     val posYPercent: Float = 50f,
     val shadowStrength: Float = 35f,
     val letterSpacingEm: Float = -0.01f,
@@ -636,6 +812,7 @@ data class EditorUiState(
     val availableFonts: List<FontOption> = BUILTIN_FONTS,
     val savedPresets: List<StylePreset> = BUILTIN_STYLE_PRESETS,
     val activePresetId: String? = null,
+    val activeTextTemplateId: String? = null,
     val exportConfig: ExportConfig = ExportConfig(),
     val exportState: ExportProgressState = ExportProgressState.Idle,
     val isImporting: Boolean = false,
@@ -822,7 +999,6 @@ data class EffectiveTrim(
     val isCustomLength: Boolean
 )
 
-// When Auto-Trim All is OFF (Normal Mode), clips without a custom length override load & play at full duration!
 fun effectiveTrim(clip: VideoClip, globalTrimEnabled: Boolean, globalTrimMs: Long): EffectiveTrim {
     val safeClipDur = max(200L, clip.durationMs)
     val isCustom = clip.customDurationMs != null

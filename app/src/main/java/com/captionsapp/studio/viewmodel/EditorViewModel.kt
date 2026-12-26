@@ -36,6 +36,7 @@ import com.captionsapp.studio.model.TextAnimationType
 import com.captionsapp.studio.model.TextCaseMode
 import com.captionsapp.studio.model.TextDesignStyle
 import com.captionsapp.studio.model.TextGradientTheme
+import com.captionsapp.studio.model.TextTemplatePreset
 import com.captionsapp.studio.model.TimedWord
 import com.captionsapp.studio.model.TransitionType
 import com.captionsapp.studio.model.VideoClip
@@ -1718,7 +1719,8 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
         _uiState.update {
             it.copy(
                 style = it.style.copy(designStyle = design),
-                activePresetId = null
+                activePresetId = null,
+                activeTextTemplateId = null
             )
         }
     }
@@ -1756,26 +1758,61 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
         }
     }
 
-    fun applyQuickTextTemplate(
-        label: String,
-        design: TextDesignStyle,
-        anim: TextAnimationType,
-        isBold: Boolean,
-        intensity: Float = 70f,
-        gradientTheme: TextGradientTheme? = null
-    ) {
+    fun applyTextTemplatePreset(tpl: TextTemplatePreset) {
         _uiState.update { st ->
+            val resolvedFontId = tpl.preferredFontId?.takeIf { fid ->
+                st.availableFonts.any { it.id == fid }
+            } ?: st.style.fontId
+            val nextAccent = tpl.accentColorArgb ?: st.accentColorArgb
             st.copy(
+                accentColorArgb = nextAccent,
+                brushColorArgb = nextAccent,
+                textCase = tpl.preferredCase ?: st.textCase,
                 style = st.style.copy(
-                    designStyle = design,
-                    animationType = anim,
-                    popAnim = anim == TextAnimationType.POP,
-                    isBold = isBold,
-                    designIntensity = intensity,
-                    gradientTheme = gradientTheme ?: st.style.gradientTheme
+                    fontId = resolvedFontId,
+                    designStyle = tpl.designStyle,
+                    animationType = tpl.animationType,
+                    popAnim = tpl.animationType == TextAnimationType.POP,
+                    isBold = tpl.isBold,
+                    isItalic = tpl.isItalic,
+                    designIntensity = tpl.designIntensity,
+                    gradientTheme = tpl.gradientTheme ?: st.style.gradientTheme
                 ),
                 activePresetId = null,
-                statusMessage = "Applied text look: $label"
+                activeTextTemplateId = tpl.id,
+                statusMessage = "Applied template: ${tpl.label}"
+            )
+        }
+    }
+
+    fun setPosX(percent: Float) {
+        _uiState.update {
+            it.copy(
+                style = it.style.copy(posXPercent = percent.coerceIn(10f, 90f)),
+                activePresetId = null
+            )
+        }
+    }
+
+    fun updateCaptionTransform(posXPercent: Float, posYPercent: Float, fontSizePx: Float) {
+        _uiState.update {
+            it.copy(
+                style = it.style.copy(
+                    posXPercent = posXPercent.coerceIn(10f, 90f),
+                    posYPercent = posYPercent.coerceIn(10f, 90f),
+                    fontSizePx = fontSizePx.coerceIn(48f, 240f)
+                ),
+                activePresetId = null
+            )
+        }
+    }
+
+    fun resetCaptionPosition() {
+        _uiState.update {
+            it.copy(
+                style = it.style.copy(posXPercent = 50f, posYPercent = 50f),
+                activePresetId = null,
+                statusMessage = "Centered all captions"
             )
         }
     }
@@ -1798,7 +1835,7 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     fun setPosY(percent: Float) {
-        _uiState.update { it.copy(style = it.style.copy(posYPercent = percent.coerceIn(15f, 85f)), activePresetId = null) }
+        _uiState.update { it.copy(style = it.style.copy(posYPercent = percent.coerceIn(10f, 90f)), activePresetId = null) }
     }
 
     fun setShadowStrength(strength: Float) {

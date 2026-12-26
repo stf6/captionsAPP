@@ -15,6 +15,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -48,9 +49,13 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Shadow
 import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -61,6 +66,7 @@ import com.captionsapp.studio.model.COLOR_PINK_ARGB
 import com.captionsapp.studio.model.COLOR_WHITE_ARGB
 import com.captionsapp.studio.model.CaptionTimingMode
 import com.captionsapp.studio.model.EditorUiState
+import com.captionsapp.studio.model.FILMORA_TEXT_TEMPLATES
 import com.captionsapp.studio.model.FocusMode
 import com.captionsapp.studio.model.HypnoBlendMode
 import com.captionsapp.studio.model.HypnoOverlayType
@@ -72,6 +78,7 @@ import com.captionsapp.studio.model.TextAnimationType
 import com.captionsapp.studio.model.TextCaseMode
 import com.captionsapp.studio.model.TextDesignStyle
 import com.captionsapp.studio.model.TextGradientTheme
+import com.captionsapp.studio.model.TextTemplatePreset
 import com.captionsapp.studio.model.TransitionType
 import com.captionsapp.studio.ui.theme.BgDark
 import com.captionsapp.studio.ui.theme.BorderDark
@@ -85,6 +92,7 @@ import kotlin.math.roundToInt
 import kotlin.math.roundToLong
 
 private val MintBadge = Color(0xFF7FFFD4)
+private val TEMPLATE_CATEGORIES = listOf("All", "Glow", "3D", "Retro", "Love", "Viral")
 
 private val PALETTE_COLORS: List<Int> = listOf(
     COLOR_WHITE_ARGB,
@@ -126,6 +134,7 @@ fun InspectorPanel(
     modifier: Modifier = Modifier
 ) {
     var showSavePresetDialog by remember { mutableStateOf(false) }
+    var selectedTemplateCategory by remember { mutableStateOf("All") }
 
     Surface(
         modifier = modifier,
@@ -214,7 +223,7 @@ fun InspectorPanel(
                         modifier = Modifier.fillMaxWidth()
                     )
                     Text(
-                        text = "Tip: wrap *word* for pink or _word_ for italic, or tap any word below.",
+                        text = "Tip: wrap *word* for pink or _word_ for italic, or tap text on preview to drag & resize.",
                         color = TextMuted,
                         fontSize = 10.sp
                     )
@@ -245,61 +254,48 @@ fun InspectorPanel(
                     }
                 }
 
-                // 2. CapCut & Filmora Animated Text Designs
-                SectionCard(title = "Animated Text Designs (CapCut FX)") {
-                    Text("Quick 1-Tap Text Looks", color = TextMuted, fontSize = 11.sp)
+                // 2. Filmora-Style Visual Text Templates & Animations
+                SectionCard(title = "Text Templates & Animated FX") {
                     FlowRow(
                         horizontalArrangement = Arrangement.spacedBy(6.dp),
                         verticalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
-                        CompactSecondaryButton("Sticker Pop") {
-                            viewModel.applyQuickTextTemplate(
-                                label = "Sticker Pop",
-                                design = TextDesignStyle.OUTLINE,
-                                anim = TextAnimationType.POP,
-                                isBold = true,
-                                intensity = 72f
-                            )
-                        }
-                        CompactSecondaryButton("Neon Blur") {
-                            viewModel.applyQuickTextTemplate(
-                                label = "Neon Blur",
-                                design = TextDesignStyle.NEON,
-                                anim = TextAnimationType.BLUR_REVEAL,
-                                isBold = false,
-                                intensity = 70f
-                            )
-                        }
-                        CompactSecondaryButton("Accent Karaoke") {
-                            viewModel.applyQuickTextTemplate(
-                                label = "Accent Karaoke",
-                                design = TextDesignStyle.HIGHLIGHT_BOX,
-                                anim = TextAnimationType.KARAOKE_POP,
-                                isBold = true,
-                                intensity = 75f
-                            )
-                        }
-                        CompactSecondaryButton("Gradient Wave") {
-                            viewModel.applyQuickTextTemplate(
-                                label = "Gradient Wave",
-                                design = TextDesignStyle.GRADIENT,
-                                anim = TextAnimationType.FLOAT_WAVE,
-                                isBold = false,
-                                intensity = 65f,
-                                gradientTheme = TextGradientTheme.PINK_LAVENDER
-                            )
-                        }
-                        CompactSecondaryButton("3D Slide Hook") {
-                            viewModel.applyQuickTextTemplate(
-                                label = "3D Slide Hook",
-                                design = TextDesignStyle.DEPTH_3D,
-                                anim = TextAnimationType.SLIDE_UP,
-                                isBold = true,
-                                intensity = 75f
+                        TEMPLATE_CATEGORIES.forEach { cat ->
+                            SelectablePill(
+                                label = cat,
+                                selected = selectedTemplateCategory == cat,
+                                onClick = { selectedTemplateCategory = cat }
                             )
                         }
                     }
 
+                    val visibleTemplates = remember(selectedTemplateCategory) {
+                        if (selectedTemplateCategory == "All") FILMORA_TEXT_TEMPLATES
+                        else FILMORA_TEXT_TEMPLATES.filter { it.category == selectedTemplateCategory }
+                    }
+
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        visibleTemplates.chunked(2).forEach { pair ->
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                pair.forEach { tpl ->
+                                    FilmoraTextTemplateCard(
+                                        template = tpl,
+                                        selected = state.activeTextTemplateId == tpl.id,
+                                        onClick = { viewModel.applyTextTemplatePreset(tpl) },
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                }
+                                if (pair.size == 1) {
+                                    Spacer(Modifier.weight(1f))
+                                }
+                            }
+                        }
+                    }
+
+                    Spacer(Modifier.height(2.dp))
                     Text("Text Design Style", color = TextMuted, fontSize = 11.sp)
                     FlowRow(
                         horizontalArrangement = Arrangement.spacedBy(6.dp),
@@ -921,8 +917,8 @@ fun InspectorPanel(
                     }
                 }
 
-                // 8. Typography & Custom Fonts
-                SectionCard(title = "Typography & Fonts") {
+                // 8. Typography, Position & Custom Fonts
+                SectionCard(title = "Typography & Position") {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.SpaceBetween,
@@ -963,10 +959,18 @@ fun InspectorPanel(
                     )
 
                     LabeledSlider(
-                        label = if (state.focus.enabled) "Fine Vertical Offset" else "Vertical Position",
+                        label = "Horizontal Position (X)",
+                        valueText = "${state.style.posXPercent.roundToInt()}%",
+                        value = state.style.posXPercent,
+                        range = 10f..90f,
+                        onValueChange = { viewModel.setPosX(it) }
+                    )
+
+                    LabeledSlider(
+                        label = if (state.focus.enabled) "Fine Vertical Offset" else "Vertical Position (Y)",
                         valueText = "${state.style.posYPercent.roundToInt()}%",
                         value = state.style.posYPercent,
-                        range = 15f..85f,
+                        range = 10f..90f,
                         onValueChange = { viewModel.setPosY(it) }
                     )
 
@@ -1026,6 +1030,310 @@ fun InspectorPanel(
                 viewModel.saveCurrentStyleAsPreset(name)
                 showSavePresetDialog = false
             }
+        )
+    }
+}
+
+@Composable
+private fun FilmoraTextTemplateCard(
+    template: TextTemplatePreset,
+    selected: Boolean,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val accent = Color(template.accentColorArgb ?: COLOR_PINK_ARGB)
+    val fontFamily = if (template.preferredFontId == "system_sans") FontFamily.SansSerif else FontFamily.Serif
+    val fontWeight = if (template.isBold) FontWeight.ExtraBold else FontWeight.SemiBold
+    val fontStyle = if (template.isItalic) FontStyle.Italic else FontStyle.Normal
+
+    Column(
+        modifier = modifier
+            .clip(RoundedCornerShape(10.dp))
+            .clickable { onClick() },
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(4.dp)
+    ) {
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(72.dp)
+                .clip(RoundedCornerShape(10.dp))
+                .background(
+                    Brush.verticalGradient(
+                        listOf(Color(0xFF1A1B24), Color(0xFF101118))
+                    )
+                )
+                .border(
+                    width = if (selected) 2.dp else 1.dp,
+                    color = if (selected) Color.White else BorderDark,
+                    shape = RoundedCornerShape(10.dp)
+                )
+                .padding(horizontal = 6.dp),
+            contentAlignment = Alignment.Center
+        ) {
+            when (template.designStyle) {
+                TextDesignStyle.NEON -> {
+                    Box(
+                        modifier = Modifier
+                            .size(width = 92.dp, height = 28.dp)
+                            .background(
+                                Brush.radialGradient(
+                                    listOf(accent.copy(alpha = 0.42f), Color.Transparent)
+                                )
+                            )
+                    )
+                    Text(
+                        text = template.sampleText,
+                        color = Color.White,
+                        fontSize = 18.sp,
+                        fontFamily = fontFamily,
+                        fontWeight = fontWeight,
+                        fontStyle = fontStyle,
+                        maxLines = 1,
+                        style = TextStyle(
+                            shadow = Shadow(color = accent, offset = Offset.Zero, blurRadius = 18f)
+                        )
+                    )
+                }
+
+                TextDesignStyle.INFLATED_3D -> {
+                    Text(
+                        text = template.sampleText,
+                        color = Color(0xFF5A173B),
+                        fontSize = 18.sp,
+                        fontFamily = fontFamily,
+                        fontWeight = FontWeight.Black,
+                        maxLines = 1,
+                        modifier = Modifier.offset(x = 0.dp, y = 2.5.dp)
+                    )
+                    Text(
+                        text = template.sampleText,
+                        fontSize = 18.sp,
+                        fontFamily = fontFamily,
+                        fontWeight = FontWeight.Black,
+                        maxLines = 1,
+                        style = TextStyle(
+                            brush = Brush.verticalGradient(
+                                listOf(Color(0xFFFFD8EC), accent, Color(0xFFB32F74))
+                            ),
+                            shadow = Shadow(color = Color.Black.copy(alpha = 0.55f), offset = Offset(0f, 4f), blurRadius = 8f)
+                        )
+                    )
+                }
+
+                TextDesignStyle.TV_RETRO -> {
+                    Text(
+                        text = template.sampleText,
+                        color = Color(0xCC22F0FF),
+                        fontSize = 17.sp,
+                        fontFamily = fontFamily,
+                        fontWeight = fontWeight,
+                        maxLines = 1,
+                        modifier = Modifier.offset(x = (-2).dp, y = 0.dp)
+                    )
+                    Text(
+                        text = template.sampleText,
+                        color = Color(0xCCFF3484),
+                        fontSize = 17.sp,
+                        fontFamily = fontFamily,
+                        fontWeight = fontWeight,
+                        maxLines = 1,
+                        modifier = Modifier.offset(x = 2.dp, y = 0.5.dp)
+                    )
+                    Text(
+                        text = template.sampleText,
+                        color = Color.White,
+                        fontSize = 17.sp,
+                        fontFamily = fontFamily,
+                        fontWeight = fontWeight,
+                        maxLines = 1
+                    )
+                }
+
+                TextDesignStyle.LUMINESCENT -> {
+                    Box(
+                        modifier = Modifier
+                            .size(width = 104.dp, height = 34.dp)
+                            .background(
+                                Brush.radialGradient(
+                                    listOf(accent.copy(alpha = 0.34f), Color.Transparent)
+                                )
+                            )
+                    )
+                    Text(
+                        text = template.sampleText,
+                        color = Color(0xFFF3F8FF),
+                        fontSize = 16.sp,
+                        fontFamily = FontFamily.Serif,
+                        fontWeight = FontWeight.Medium,
+                        maxLines = 1,
+                        style = TextStyle(
+                            shadow = Shadow(color = accent, offset = Offset.Zero, blurRadius = 22f)
+                        )
+                    )
+                }
+
+                TextDesignStyle.LOVE_HEARTS -> {
+                    Box(contentAlignment = Alignment.Center) {
+                        Text(
+                            text = template.sampleText,
+                            color = accent,
+                            fontSize = 20.sp,
+                            fontFamily = FontFamily.Serif,
+                            fontWeight = FontWeight.Bold,
+                            fontStyle = FontStyle.Italic,
+                            maxLines = 1,
+                            modifier = Modifier.offset(x = 1.dp, y = 1.dp),
+                            style = TextStyle(
+                                shadow = Shadow(color = accent, offset = Offset.Zero, blurRadius = 14f)
+                            )
+                        )
+                        Text(
+                            text = template.sampleText,
+                            color = Color.White,
+                            fontSize = 20.sp,
+                            fontFamily = FontFamily.Serif,
+                            fontWeight = FontWeight.Bold,
+                            fontStyle = FontStyle.Italic,
+                            maxLines = 1
+                        )
+                        Text(
+                            text = "\uD83D\uDC97",
+                            fontSize = 11.sp,
+                            modifier = Modifier
+                                .align(Alignment.TopEnd)
+                                .offset(x = 12.dp, y = (-6).dp)
+                        )
+                    }
+                }
+
+                TextDesignStyle.HIGHLIGHT_BOX -> {
+                    Box(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(6.dp))
+                            .background(accent)
+                            .padding(horizontal = 8.dp, vertical = 3.dp)
+                    ) {
+                        Text(
+                            text = template.sampleText,
+                            color = Color(0xFF130B12),
+                            fontSize = 14.sp,
+                            fontFamily = fontFamily,
+                            fontWeight = FontWeight.ExtraBold,
+                            maxLines = 1
+                        )
+                    }
+                }
+
+                TextDesignStyle.GLASS_PILL -> {
+                    Box(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(8.dp))
+                            .background(Color.White.copy(alpha = 0.12f))
+                            .border(1.dp, Color.White.copy(alpha = 0.35f), RoundedCornerShape(8.dp))
+                            .padding(horizontal = 9.dp, vertical = 4.dp)
+                    ) {
+                        Text(
+                            text = template.sampleText,
+                            color = Color.White,
+                            fontSize = 14.sp,
+                            fontFamily = fontFamily,
+                            fontWeight = FontWeight.SemiBold,
+                            maxLines = 1
+                        )
+                    }
+                }
+
+                TextDesignStyle.GRADIENT -> {
+                    val g = template.gradientTheme ?: TextGradientTheme.PINK_LAVENDER
+                    Text(
+                        text = template.sampleText,
+                        fontSize = 18.sp,
+                        fontFamily = fontFamily,
+                        fontWeight = FontWeight.Bold,
+                        maxLines = 1,
+                        style = TextStyle(
+                            brush = Brush.horizontalGradient(
+                                listOf(Color(g.startArgb), Color(g.midArgb), Color(g.endArgb))
+                            )
+                        )
+                    )
+                }
+
+                TextDesignStyle.DEPTH_3D -> {
+                    Text(
+                        text = template.sampleText,
+                        color = accent.copy(alpha = 0.72f),
+                        fontSize = 18.sp,
+                        fontFamily = fontFamily,
+                        fontWeight = FontWeight.Black,
+                        maxLines = 1,
+                        modifier = Modifier.offset(x = 2.5.dp, y = 3.dp)
+                    )
+                    Text(
+                        text = template.sampleText,
+                        color = Color.White,
+                        fontSize = 18.sp,
+                        fontFamily = fontFamily,
+                        fontWeight = FontWeight.Black,
+                        maxLines = 1
+                    )
+                }
+
+                TextDesignStyle.OUTLINE -> {
+                    Text(
+                        text = template.sampleText,
+                        color = Color.Black,
+                        fontSize = 17.sp,
+                        fontFamily = fontFamily,
+                        fontWeight = FontWeight.Black,
+                        maxLines = 1,
+                        modifier = Modifier.offset(x = 1.5.dp, y = 1.5.dp)
+                    )
+                    Text(
+                        text = template.sampleText,
+                        color = accent,
+                        fontSize = 17.sp,
+                        fontFamily = fontFamily,
+                        fontWeight = FontWeight.Black,
+                        maxLines = 1,
+                        style = TextStyle(
+                            shadow = Shadow(color = Color.Black, offset = Offset(0f, 2f), blurRadius = 4f)
+                        )
+                    )
+                }
+
+                TextDesignStyle.CLEAN -> {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text(
+                            text = template.sampleText,
+                            color = Color.White,
+                            fontSize = 15.sp,
+                            fontFamily = fontFamily,
+                            fontWeight = fontWeight,
+                            maxLines = 1
+                        )
+                        if (template.animationType == TextAnimationType.TYPEWRITER) {
+                            Spacer(Modifier.width(2.dp))
+                            Box(
+                                modifier = Modifier
+                                    .width(2.dp)
+                                    .height(16.dp)
+                                    .background(PinkAccent)
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
+        Text(
+            text = template.label,
+            color = if (selected) Color.White else TextMuted,
+            fontSize = 10.sp,
+            fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis
         )
     }
 }
@@ -1097,7 +1405,7 @@ private fun SaveStylePresetDialog(
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text(
-                    text = "Saves your current font, text design & animation, accent color, focus point, hypno overlay, clip transition, and ambient audio.",
+                    text = "Saves your current font, text design & animation, X/Y position, accent color, focus point, hypno overlay, clip transition, and ambient audio.",
                     color = TextMuted,
                     fontSize = 12.sp
                 )
