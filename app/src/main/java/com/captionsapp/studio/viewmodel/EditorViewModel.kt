@@ -23,6 +23,10 @@ import com.captionsapp.studio.model.AmbientPreset
 import com.captionsapp.studio.ui.theme.AppAccentState
 import com.captionsapp.studio.model.BodyVfxType
 import com.captionsapp.studio.model.AspectRatioOption
+import com.captionsapp.studio.model.CaptionStyle
+import com.captionsapp.studio.model.DepthMaskConfig
+import com.captionsapp.studio.model.FocusPointConfig
+import com.captionsapp.studio.model.HypnoOverlayConfig
 import com.captionsapp.studio.model.BUILTIN_FONTS
 import com.captionsapp.studio.model.BUILTIN_STYLE_PRESETS
 import com.captionsapp.studio.model.COLOR_WHITE_ARGB
