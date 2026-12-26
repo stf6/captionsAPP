@@ -22,6 +22,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.AutoAwesome
@@ -523,7 +524,7 @@ fun InspectorPanel(
                     expanded = !useCollapsibleButtons || expandedSectionId == "watermarks",
                     onToggle = { expandedSectionId = if (expandedSectionId == "watermarks") null else "watermarks" }
                 ) {
-                    val activeFontLabel = state.availableFonts.firstOrNull { it.id == state.style.fontId }?.label ?: "Caption Font"
+                    val activeFontLabel = state.availableFonts.firstOrNull { it.id == state.style.fontId }?.displayName ?: "Caption Font"
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.SpaceBetween,

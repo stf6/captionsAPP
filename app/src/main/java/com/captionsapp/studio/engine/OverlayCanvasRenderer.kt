@@ -1495,6 +1495,7 @@ object OverlayCanvasRenderer {
                         displayText = tok,
                         isItalic = false,
                         colorArgb = watermark.colorArgb,
+                        segmentIndex = 0,
                         hasExplicitColor = watermark.colorArgb != COLOR_WHITE_ARGB
                     ),
                     isActiveWord = false,

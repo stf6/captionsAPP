@@ -5,6 +5,7 @@ import com.captionsapp.studio.model.AmbientPreset
 import com.captionsapp.studio.model.BodyVfxType
 import com.captionsapp.studio.model.DepthMaskConfig
 import com.captionsapp.studio.model.COLOR_PINK_ARGB
+import com.captionsapp.studio.model.COLOR_WHITE_ARGB
 import com.captionsapp.studio.model.CaptionStyle
 import com.captionsapp.studio.model.FocusMode
 import com.captionsapp.studio.model.FocusPointConfig
