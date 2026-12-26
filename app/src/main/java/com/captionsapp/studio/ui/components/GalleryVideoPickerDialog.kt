@@ -31,6 +31,7 @@ import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -48,13 +49,16 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -80,6 +84,9 @@ import com.captionsapp.studio.ui.theme.PanelDark
 import com.captionsapp.studio.ui.theme.PinkAccent
 import com.captionsapp.studio.ui.theme.TextMuted
 import com.captionsapp.studio.ui.theme.TextPrimary
+import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.launch
 
 private fun requiredGalleryPermissions(): Array<String> {
     return when {
@@ -138,7 +145,7 @@ private fun resolutionBadge(width: Int, height: Int): String? {
 }
 
 // CapCut-style full-screen visual Gallery Video Picker with fast MediaStore thumbnails,
-// album folder tabs, numbered multi-select (1, 2, 3...), and System Files fallback.
+// album folder tabs, numbered multi-select (1, 2, 3...), persistent folder + scroll memory, and System Files fallback.
 @Composable
 fun GalleryVideoPickerDialog(
     multiSelect: Boolean,
@@ -149,6 +156,9 @@ fun GalleryVideoPickerDialog(
     onConfirmSelection: (List<Uri>) -> Unit
 ) {
     val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val savedMemory = remember(context) { MediaGalleryLoader.loadPickerMemory(context) }
+
     var permissionGranted by remember { mutableStateOf(hasVideoGalleryPermission(context)) }
     var askedOnce by remember { mutableStateOf(false) }
     var isLoading by remember { mutableStateOf(false) }
@@ -156,8 +166,14 @@ fun GalleryVideoPickerDialog(
 
     var allVideos by remember { mutableStateOf<List<GalleryVideoItem>>(emptyList()) }
     var folders by remember { mutableStateOf<List<GalleryFolderBucket>>(emptyList()) }
-    var selectedFolder by remember { mutableStateOf("All") }
+    var selectedFolder by remember { mutableStateOf(savedMemory.folderName) }
+    var hasRestoredInitialScroll by remember { mutableStateOf(false) }
     val selectedUris = remember { mutableStateListOf<Uri>() }
+
+    val gridState = rememberLazyGridState(
+        initialFirstVisibleItemIndex = savedMemory.firstVisibleItemIndex,
+        initialFirstVisibleItemScrollOffset = savedMemory.firstVisibleItemScrollOffset
+    )
 
     val permissionLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestMultiplePermissions()
@@ -188,6 +204,42 @@ fun GalleryVideoPickerDialog(
     val filteredVideos = remember(allVideos, selectedFolder) {
         if (selectedFolder == "All") allVideos
         else allVideos.filter { it.bucketName == selectedFolder }
+    }
+
+    // Restore exact saved scroll position once items for the remembered folder are populated
+    LaunchedEffect(isLoading, filteredVideos.size) {
+        if (!isLoading && filteredVideos.isNotEmpty() && !hasRestoredInitialScroll) {
+            hasRestoredInitialScroll = true
+            if (selectedFolder == savedMemory.folderName && savedMemory.firstVisibleItemIndex > 0) {
+                val targetIdx = savedMemory.firstVisibleItemIndex.coerceIn(0, filteredVideos.lastIndex)
+                gridState.scrollToItem(targetIdx, savedMemory.firstVisibleItemScrollOffset)
+            }
+        }
+    }
+
+    // Continuously remember current folder & scroll position as the user browses
+    LaunchedEffect(gridState, selectedFolder, hasRestoredInitialScroll) {
+        if (!hasRestoredInitialScroll) return@LaunchedEffect
+        snapshotFlow {
+            gridState.firstVisibleItemIndex to gridState.firstVisibleItemScrollOffset
+        }
+            .distinctUntilChanged()
+            .collectLatest { (idx, offset) ->
+                MediaGalleryLoader.savePickerMemory(context, selectedFolder, idx, offset)
+            }
+    }
+
+    DisposableEffect(Unit) {
+        onDispose {
+            if (hasRestoredInitialScroll) {
+                MediaGalleryLoader.savePickerMemory(
+                    context = context,
+                    folderName = selectedFolder,
+                    firstVisibleItemIndex = gridState.firstVisibleItemIndex,
+                    firstVisibleItemScrollOffset = gridState.firstVisibleItemScrollOffset
+                )
+            }
+        }
     }
 
     Dialog(
@@ -232,7 +284,7 @@ fun GalleryVideoPickerDialog(
                             Column {
                                 Text(title, color = TextPrimary, fontSize = 15.sp, fontWeight = FontWeight.Bold)
                                 Text(
-                                    text = if (permissionGranted) "${allVideos.size} videos on device" else "Video access required for thumbnails",
+                                    text = if (permissionGranted) "${allVideos.size} videos • $selectedFolder" else "Video access required for thumbnails",
                                     color = TextMuted,
                                     fontSize = 11.sp
                                 )
@@ -298,7 +350,13 @@ fun GalleryVideoPickerDialog(
                                         if (active) PinkAccent else BorderDark,
                                         RoundedCornerShape(999.dp)
                                     )
-                                    .clickable { selectedFolder = bucket.name }
+                                    .clickable {
+                                        if (selectedFolder != bucket.name) {
+                                            selectedFolder = bucket.name
+                                            MediaGalleryLoader.savePickerMemory(context, bucket.name, 0, 0)
+                                            scope.launch { gridState.scrollToItem(0, 0) }
+                                        }
+                                    }
                                     .padding(horizontal = 11.dp, vertical = 5.dp)
                             ) {
                                 Text(
@@ -398,6 +456,7 @@ fun GalleryVideoPickerDialog(
 
                         else -> {
                             LazyVerticalGrid(
+                                state = gridState,
                                 columns = GridCells.Adaptive(minSize = 114.dp),
                                 modifier = Modifier.fillMaxSize(),
                                 horizontalArrangement = Arrangement.spacedBy(6.dp),
@@ -459,6 +518,12 @@ fun GalleryVideoPickerDialog(
                             onClick = {
                                 val chosen = selectedUris.toList()
                                 if (chosen.isNotEmpty()) {
+                                    MediaGalleryLoader.savePickerMemory(
+                                        context = context,
+                                        folderName = selectedFolder,
+                                        firstVisibleItemIndex = gridState.firstVisibleItemIndex,
+                                        firstVisibleItemScrollOffset = gridState.firstVisibleItemScrollOffset
+                                    )
                                     onConfirmSelection(chosen)
                                 }
                             },
@@ -536,7 +601,6 @@ private fun GalleryVideoTile(
             }
         }
 
-        // Subtle selection tint
         if (isSelected) {
             Box(
                 modifier = Modifier
@@ -545,7 +609,6 @@ private fun GalleryVideoTile(
             )
         }
 
-        // Bottom gradient scrim for crisp duration/filename legibility
         Box(
             modifier = Modifier
                 .fillMaxWidth()
@@ -558,7 +621,6 @@ private fun GalleryVideoTile(
                 )
         )
 
-        // Top-left resolution badge (4K / 1080p)
         if (resTag != null) {
             Box(
                 modifier = Modifier
@@ -572,7 +634,6 @@ private fun GalleryVideoTile(
             }
         }
 
-        // Top-right selection badge (numbered 1, 2, 3... or check)
         Box(
             modifier = Modifier
                 .align(Alignment.TopEnd)
@@ -597,7 +658,6 @@ private fun GalleryVideoTile(
             }
         }
 
-        // Bottom row: filename + duration
         Row(
             modifier = Modifier
                 .fillMaxWidth()

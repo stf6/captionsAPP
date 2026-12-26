@@ -1,6 +1,7 @@
 package com.captionsapp.studio.ui.components
 
 import android.graphics.Bitmap
+import android.view.HapticFeedbackConstants
 import android.view.LayoutInflater
 import androidx.annotation.OptIn
 import androidx.compose.foundation.BorderStroke
@@ -50,13 +51,17 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.nativeCanvas
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -79,9 +84,11 @@ import com.captionsapp.studio.model.TextAnimationType
 import com.captionsapp.studio.model.TimelineEntry
 import com.captionsapp.studio.model.TimelinePlan
 import com.captionsapp.studio.model.VideoClip
+import com.captionsapp.studio.model.aspectRatioDisplayLabel
 import com.captionsapp.studio.model.computeCoverBaseScales
 import com.captionsapp.studio.model.findEntryAt
 import com.captionsapp.studio.model.findVoiceSegmentAt
+import com.captionsapp.studio.model.resolveAspectRatioFloat
 import com.captionsapp.studio.ui.theme.BgDark
 import com.captionsapp.studio.ui.theme.BorderDark
 import com.captionsapp.studio.ui.theme.PanelAlt
@@ -94,7 +101,8 @@ import kotlin.math.abs
 import kotlin.math.max
 import kotlin.math.roundToLong
 
-// Dual-ExoPlayer Pre-Roll Ping-Pong Preview + Dynamic Trim-Slice Playback + Synced Meditative & Voiceover Audio + GPU Hypno + Live Text Anim Preview
+// Dual-ExoPlayer Pre-Roll Ping-Pong Preview + Dynamic Trim-Slice Playback + Synced Meditative & Voiceover Audio
+// + GPU Hypno + Live Text Anim Preview + Video Frame Outline + Magnetic Center Snap Guides
 @OptIn(UnstableApi::class)
 @Composable
 fun PreviewPanel(
@@ -114,6 +122,7 @@ fun PreviewPanel(
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
+    val hostView = LocalView.current
     var isPlaying by remember { mutableStateOf(false) }
     var currentTimeMs by remember { mutableLongStateOf(0L) }
     var idleEffectClockMs by remember { mutableLongStateOf(0L) }
@@ -127,6 +136,26 @@ fun PreviewPanel(
 
     var frameWidthPx by remember { mutableFloatStateOf(1f) }
     var frameHeightPx by remember { mutableFloatStateOf(1f) }
+
+    // Magnetic center snap & framing guide state
+    var isAdjustingFrame by remember { mutableStateOf(false) }
+    var snappedCenterX by remember { mutableStateOf(false) }
+    var snappedCenterY by remember { mutableStateOf(false) }
+    var lastGestureAtMs by remember { mutableLongStateOf(0L) }
+    var rawDragPanX by remember { mutableFloatStateOf(0f) }
+    var rawDragPanY by remember { mutableFloatStateOf(0f) }
+    var rawDragZoom by remember { mutableFloatStateOf(1f) }
+
+    LaunchedEffect(lastGestureAtMs) {
+        if (lastGestureAtMs > 0L) {
+            delay(360L)
+            if (System.currentTimeMillis() - lastGestureAtMs >= 340L) {
+                isAdjustingFrame = false
+                snappedCenterX = false
+                snappedCenterY = false
+            }
+        }
+    }
 
     val trackSelectors = remember(context) {
         arrayOf(DefaultTrackSelector(context), DefaultTrackSelector(context))
@@ -271,7 +300,6 @@ fun PreviewPanel(
         }
     }
 
-    // Continuous idle animation loop when paused for GPU Hypno overlays OR Soft Wave text animation
     val needsContinuousIdleClock =
         !isPlaying && (state.hypno.type != HypnoOverlayType.NONE || state.style.animationType == TextAnimationType.FLOAT_WAVE)
 
@@ -287,7 +315,6 @@ fun PreviewPanel(
         }
     }
 
-    // One-shot live animation preview when the user selects a CapCut text animation while paused
     LaunchedEffect(state.style.animationType) {
         if (!isPlaying && state.style.animationType != TextAnimationType.NONE &&
             state.style.animationType != TextAnimationType.FLOAT_WAVE
@@ -516,6 +543,7 @@ fun PreviewPanel(
     val activePosition = remember(plan, currentTimeMs) { findEntryAt(plan, currentTimeMs) }
     val activeClip: VideoClip? = activePosition?.entry?.clip
     val standbyClip: VideoClip? = plan.entries.getOrNull(standbyEntryIdx)?.clip
+    val firstClip: VideoClip? = state.clips.firstOrNull()
 
     LaunchedEffect(activeClip?.id) {
         onActiveClipChanged(activeClip?.id)
@@ -549,6 +577,13 @@ fun PreviewPanel(
     }
     val settledAtRest = !isPlaying && !isScrubbing && replayMs == null
 
+    val resolvedRatio = remember(state.aspectRatio, firstClip?.width, firstClip?.height) {
+        resolveAspectRatioFloat(state.aspectRatio, firstClip)
+    }
+    val ratioBadgeText = remember(state.aspectRatio, firstClip?.width, firstClip?.height) {
+        aspectRatioDisplayLabel(state.aspectRatio, firstClip)
+    }
+
     Surface(
         modifier = modifier,
         color = PanelDark,
@@ -578,7 +613,7 @@ fun PreviewPanel(
                     if (plan.isVoiceSynced) {
                         BadgePill("Voice-Synced")
                     }
-                    BadgePill(state.aspectRatio.label)
+                    BadgePill(ratioBadgeText)
                     BadgePill("${"%.1f".format(plan.totalDurationMs / 1000f)}s total")
                 }
             }
@@ -594,15 +629,14 @@ fun PreviewPanel(
                     .padding(10.dp),
                 contentAlignment = Alignment.Center
             ) {
-                val ratio = state.aspectRatio.floatRatio
-                val frameModifier = if (ratio <= 1f) {
+                val frameModifier = if (resolvedRatio <= 1f) {
                     Modifier
                         .fillMaxHeight()
-                        .aspectRatio(ratio, matchHeightConstraintsFirst = true)
+                        .aspectRatio(resolvedRatio, matchHeightConstraintsFirst = true)
                 } else {
                     Modifier
                         .fillMaxWidth()
-                        .aspectRatio(ratio)
+                        .aspectRatio(resolvedRatio)
                 }
 
                 Box(
@@ -617,10 +651,37 @@ fun PreviewPanel(
                         .pointerInput(Unit) {
                             detectTransformGestures { _, pan, zoomChange, _ ->
                                 val clip = latestActiveClip ?: return@detectTransformGestures
-                                val nextZoom = (clip.zoom * zoomChange).coerceIn(0.25f, 4.0f)
-                                val nextPanX = (clip.panX + pan.x / max(1f, latestFrameW)).coerceIn(-1.5f, 1.5f)
-                                val nextPanY = (clip.panY + pan.y / max(1f, latestFrameH)).coerceIn(-1.5f, 1.5f)
-                                latestOnUpdateFraming(clip.id, nextZoom, nextPanX, nextPanY)
+                                val now = System.currentTimeMillis()
+                                if (now - lastGestureAtMs > 280L) {
+                                    rawDragPanX = clip.panX
+                                    rawDragPanY = clip.panY
+                                    rawDragZoom = clip.zoom
+                                }
+                                lastGestureAtMs = now
+                                isAdjustingFrame = true
+
+                                rawDragZoom = (rawDragZoom * zoomChange).coerceIn(0.25f, 4.0f)
+                                rawDragPanX = (rawDragPanX + pan.x / max(1f, latestFrameW)).coerceIn(-1.5f, 1.5f)
+                                rawDragPanY = (rawDragPanY + pan.y / max(1f, latestFrameH)).coerceIn(-1.5f, 1.5f)
+
+                                val snapThreshold = 0.032f
+                                val hitCenterX = abs(rawDragPanX) < snapThreshold
+                                val hitCenterY = abs(rawDragPanY) < snapThreshold
+
+                                if ((hitCenterX && !snappedCenterX) || (hitCenterY && !snappedCenterY)) {
+                                    try {
+                                        hostView.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+                                    } catch (_: Throwable) {
+                                    }
+                                }
+                                snappedCenterX = hitCenterX
+                                snappedCenterY = hitCenterY
+
+                                val outPanX = if (hitCenterX) 0f else rawDragPanX
+                                val outPanY = if (hitCenterY) 0f else rawDragPanY
+                                val outZoom = if (abs(rawDragZoom - 1f) < 0.035f) 1f else rawDragZoom
+
+                                latestOnUpdateFraming(clip.id, outZoom, outPanX, outPanY)
                             }
                         }
                 ) {
@@ -628,12 +689,12 @@ fun PreviewPanel(
                         val (s0BaseX, s0BaseY) = computeCoverBaseScales(
                             slot0Clip?.width ?: 1,
                             slot0Clip?.height ?: 1,
-                            ratio
+                            resolvedRatio
                         )
                         val (s1BaseX, s1BaseY) = computeCoverBaseScales(
                             slot1Clip?.width ?: 1,
                             slot1Clip?.height ?: 1,
-                            ratio
+                            resolvedRatio
                         )
 
                         AndroidView(
@@ -723,6 +784,50 @@ fun PreviewPanel(
                             accentColorArgb = state.accentColorArgb,
                             settledPreviewOverride = settledAtRest
                         )
+
+                        // Preview-only thin outline around the active imported video's exact bounds + center snap guides
+                        if (activeClip != null && size.width > 1f && size.height > 1f) {
+                            val (baseX, baseY) = computeCoverBaseScales(
+                                activeClip.width,
+                                activeClip.height,
+                                resolvedRatio
+                            )
+                            val vidW = size.width * baseX * activeClip.zoom
+                            val vidH = size.height * baseY * activeClip.zoom
+                            val centerX = size.width / 2f + activeClip.panX * size.width
+                            val centerY = size.height / 2f + activeClip.panY * size.height
+                            val outlineColor = if (isAdjustingFrame) {
+                                PinkAccent.copy(alpha = 0.85f)
+                            } else {
+                                Color.White.copy(alpha = 0.34f)
+                            }
+                            drawRect(
+                                color = outlineColor,
+                                topLeft = Offset(centerX - vidW / 2f, centerY - vidH / 2f),
+                                size = Size(vidW, vidH),
+                                style = Stroke(width = if (isAdjustingFrame) 1.6.dp.toPx() else 1.1.dp.toPx())
+                            )
+
+                            if (isAdjustingFrame) {
+                                val guideStroke = 1.2.dp.toPx()
+                                if (snappedCenterX) {
+                                    drawLine(
+                                        color = PinkAccent.copy(alpha = 0.92f),
+                                        start = Offset(size.width / 2f, 0f),
+                                        end = Offset(size.width / 2f, size.height),
+                                        strokeWidth = guideStroke
+                                    )
+                                }
+                                if (snappedCenterY) {
+                                    drawLine(
+                                        color = PinkAccent.copy(alpha = 0.92f),
+                                        start = Offset(0f, size.height / 2f),
+                                        end = Offset(size.width, size.height / 2f),
+                                        strokeWidth = guideStroke
+                                    )
+                                }
+                            }
+                        }
                     }
                 }
             }
@@ -740,11 +845,17 @@ fun PreviewPanel(
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
+                    val snapLabel = when {
+                        snappedCenterX && snappedCenterY -> "Centered ✓"
+                        snappedCenterX -> "Center X ✓"
+                        snappedCenterY -> "Center Y ✓"
+                        else -> "Pinch & drag • ${"%.2f".format(activeClip.zoom)}×"
+                    }
                     Text(
-                        text = "Pinch & drag frame • ${"%.2f".format(activeClip.zoom)}×",
-                        color = if (isModified) PinkAccent else TextMuted,
+                        text = snapLabel,
+                        color = if (isModified || snappedCenterX || snappedCenterY) PinkAccent else TextMuted,
                         fontSize = 11.sp,
-                        fontWeight = if (isModified) FontWeight.SemiBold else FontWeight.Normal
+                        fontWeight = if (isModified || snappedCenterX || snappedCenterY) FontWeight.SemiBold else FontWeight.Normal
                     )
                     Row(
                         horizontalArrangement = Arrangement.spacedBy(5.dp),

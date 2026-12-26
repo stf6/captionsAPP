@@ -245,7 +245,7 @@ fun InspectorPanel(
                     }
                 }
 
-                // 2. CapCut & Filmora Animated Text Designs (v0.6.0)
+                // 2. CapCut & Filmora Animated Text Designs
                 SectionCard(title = "Animated Text Designs (CapCut FX)") {
                     Text("Quick 1-Tap Text Looks", color = TextMuted, fontSize = 11.sp)
                     FlowRow(
@@ -380,8 +380,8 @@ fun InspectorPanel(
                     }
                 }
 
-                // 3. Offline English Voice-to-Caption AI (Separate Audio OR Video Audio)
-                SectionCard(title = "Voice-to-Caption AI (Offline EN)") {
+                // 3. Offline Whisper base.en Voice-to-Caption AI (Uncensored • Punctuated)
+                SectionCard(title = "Voice-to-Caption AI (Whisper base.en)") {
                     val v = state.voice
                     val busy = v.isDownloadingModel || v.isTranscribing
 
@@ -397,11 +397,11 @@ fun InspectorPanel(
                                     .background(MintBadge.copy(alpha = 0.14f))
                                     .padding(horizontal = 7.dp, vertical = 3.dp)
                             ) {
-                                Text("Offline EN AI ✓", color = MintBadge, fontSize = 10.sp, fontWeight = FontWeight.Bold)
+                                Text("Whisper base.en ✓", color = MintBadge, fontSize = 10.sp, fontWeight = FontWeight.Bold)
                             }
                         } else {
                             CompactSecondaryButton(
-                                text = "Download AI (~40 MB)",
+                                text = "Download Whisper (~148 MB)",
                                 enabled = !busy,
                                 onClick = { viewModel.downloadOfflineVoiceModel() }
                             )
@@ -411,6 +411,12 @@ fun InspectorPanel(
                             CompactGhostButton("Clear Voice") { viewModel.clearVoiceSource() }
                         }
                     }
+
+                    Text(
+                        text = "100% offline • uncensored • auto-punctuation",
+                        color = TextMuted,
+                        fontSize = 10.sp
+                    )
 
                     FlowRow(
                         horizontalArrangement = Arrangement.spacedBy(6.dp),
@@ -514,7 +520,7 @@ fun InspectorPanel(
                                 .height(36.dp)
                         ) {
                             Text(
-                                text = if (v.modelReady) "Transcribe Voice Offline" else "Download AI & Transcribe",
+                                text = if (v.modelReady) "Transcribe with Whisper" else "Download Whisper & Transcribe",
                                 fontSize = 12.sp,
                                 fontWeight = FontWeight.Bold
                             )

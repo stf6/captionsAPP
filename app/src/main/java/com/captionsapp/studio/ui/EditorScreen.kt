@@ -62,6 +62,8 @@ import androidx.compose.ui.unit.sp
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.captionsapp.studio.model.AspectRatioOption
 import com.captionsapp.studio.model.ExportProgressState
+import com.captionsapp.studio.model.VideoClip
+import com.captionsapp.studio.model.aspectRatioDisplayLabel
 import com.captionsapp.studio.model.buildTimeline
 import com.captionsapp.studio.ui.components.ClipsPanel
 import com.captionsapp.studio.ui.components.GalleryVideoPickerDialog
@@ -157,6 +159,7 @@ fun EditorScreen(viewModel: EditorViewModel = viewModel()) {
         topBar = {
             EditorTopBar(
                 aspectRatio = state.aspectRatio,
+                firstClip = state.clips.firstOrNull(),
                 isExporting = state.exportState is ExportProgressState.Running,
                 canExport = state.clips.isNotEmpty(),
                 onSelectAspectRatio = { viewModel.setAspectRatio(it) },
@@ -348,6 +351,7 @@ fun EditorScreen(viewModel: EditorViewModel = viewModel()) {
 @Composable
 private fun EditorTopBar(
     aspectRatio: AspectRatioOption,
+    firstClip: VideoClip?,
     isExporting: Boolean,
     canExport: Boolean,
     onSelectAspectRatio: (AspectRatioOption) -> Unit,
@@ -399,7 +403,12 @@ private fun EditorTopBar(
                             .padding(horizontal = 10.dp, vertical = 7.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Text(aspectRatio.label, color = TextPrimary, fontSize = 12.sp, fontWeight = FontWeight.Medium)
+                        Text(
+                            text = aspectRatioDisplayLabel(aspectRatio, firstClip),
+                            color = TextPrimary,
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.Medium
+                        )
                         Icon(Icons.Default.ArrowDropDown, contentDescription = null, tint = TextMuted, modifier = Modifier.size(18.dp))
                     }
 
@@ -412,7 +421,7 @@ private fun EditorTopBar(
                             DropdownMenuItem(
                                 text = {
                                     Text(
-                                        text = opt.label,
+                                        text = if (opt == AspectRatioOption.ORIGINAL) aspectRatioDisplayLabel(opt, firstClip) else opt.label,
                                         color = if (opt == aspectRatio) PinkAccent else TextPrimary,
                                         fontWeight = if (opt == aspectRatio) FontWeight.Bold else FontWeight.Normal
                                     )
