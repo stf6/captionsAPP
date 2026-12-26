@@ -121,6 +121,19 @@ private val QUICK_EMOJIS: List<String> = listOf(
     "\uD83E\uDEE7"
 )
 
+enum class InspectorSectionFilter {
+    ALL,
+    TEXT_SCRIPT,
+    TEMPLATES_FX,
+    FONT_STYLE,
+    DEPTH_BODY_VFX,
+    HYPNO_FOCUS,
+    VOICE_AI,
+    AUDIO_STUDIO,
+    PRESETS,
+    TRANSITIONS
+}
+
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun InspectorPanel(
@@ -132,7 +145,9 @@ fun InspectorPanel(
     onPickCustomAudio: () -> Unit,
     onPickVoiceAudio: () -> Unit,
     onPickVoiceVideo: () -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    sectionFilter: InspectorSectionFilter = InspectorSectionFilter.ALL,
+    showHeader: Boolean = true
 ) {
     var showSavePresetDialog by remember { mutableStateOf(false) }
     var selectedTemplateCategory by remember { mutableStateOf("All") }
@@ -140,28 +155,30 @@ fun InspectorPanel(
     Surface(
         modifier = modifier,
         color = PanelDark,
-        shape = RoundedCornerShape(14.dp),
+        shape = if (showHeader) RoundedCornerShape(14.dp) else RoundedCornerShape(bottomStart = 12.dp, bottomEnd = 12.dp),
         border = BorderStroke(1.dp, BorderDark)
     ) {
         Column(
             modifier = Modifier
                 .fillMaxSize()
-                .padding(14.dp),
+                .padding(if (showHeader) 14.dp else 10.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Text(
-                    text = "2. CAPTIONS, FX & AUDIO",
-                    color = TextPrimary,
-                    fontSize = 13.sp,
-                    fontWeight = FontWeight.Bold,
-                    letterSpacing = 0.8.sp
-                )
-                BadgePill("$segmentCount segments")
+            if (showHeader) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = "2. CAPTIONS, FX & AUDIO",
+                        color = TextPrimary,
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.Bold,
+                        letterSpacing = 0.8.sp
+                    )
+                    BadgePill("$segmentCount segments")
+                }
             }
 
             Column(
@@ -171,6 +188,7 @@ fun InspectorPanel(
                     .verticalScroll(rememberScrollState()),
                 verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
+                if (sectionFilter == InspectorSectionFilter.ALL || sectionFilter == InspectorSectionFilter.PRESETS) {
                 // 0. 1-Tap Saved Style Presets
                 SectionCard(title = "Style Presets (1-Tap Looks)") {
                     Row(
@@ -205,6 +223,8 @@ fun InspectorPanel(
                     }
                 }
 
+                }
+                if (sectionFilter == InspectorSectionFilter.ALL || sectionFilter == InspectorSectionFilter.TEXT_SCRIPT) {
                 // 1. Caption Script
                 SectionCard(title = "Caption Script") {
                     OutlinedTextField(
@@ -255,6 +275,8 @@ fun InspectorPanel(
                     }
                 }
 
+                }
+                if (sectionFilter == InspectorSectionFilter.ALL || sectionFilter == InspectorSectionFilter.TEMPLATES_FX) {
                 // 2. Filmora-Style Visual Text Templates & Animations
                 SectionCard(title = "Text Templates & Animated FX") {
                     FlowRow(
@@ -377,6 +399,8 @@ fun InspectorPanel(
                     }
                 }
 
+                }
+                if (sectionFilter == InspectorSectionFilter.ALL || sectionFilter == InspectorSectionFilter.DEPTH_BODY_VFX) {
                 // 2.5. Offline Person Depth Mask & Behind-Subject Body VFX
                 SectionCard(title = "Depth Mask & Body VFX (Offline AI)") {
                     val d = state.depth
@@ -525,6 +549,8 @@ fun InspectorPanel(
                     }
                 }
 
+                }
+                if (sectionFilter == InspectorSectionFilter.ALL || sectionFilter == InspectorSectionFilter.VOICE_AI) {
                 // 3. Offline Whisper base.en Voice-to-Caption AI (Uncensored • Punctuated)
                 SectionCard(title = "Voice-to-Caption AI (Whisper base.en)") {
                     val v = state.voice
@@ -728,6 +754,8 @@ fun InspectorPanel(
                     }
                 }
 
+                }
+                if (sectionFilter == InspectorSectionFilter.ALL || sectionFilter == InspectorSectionFilter.TEXT_SCRIPT) {
                 // 4. Per-Word Color Styling
                 SectionCard(title = "Word Colors (Tap any word)") {
                     Row(
@@ -808,6 +836,8 @@ fun InspectorPanel(
                     }
                 }
 
+                }
+                if (sectionFilter == InspectorSectionFilter.ALL || sectionFilter == InspectorSectionFilter.HYPNO_FOCUS) {
                 // 5. Center Focus Point
                 SectionCard(title = "Center Focus Point (iOS Emoji)") {
                     Row(
@@ -925,6 +955,8 @@ fun InspectorPanel(
                     }
                 }
 
+                }
+                if (sectionFilter == InspectorSectionFilter.ALL || sectionFilter == InspectorSectionFilter.HYPNO_FOCUS) {
                 // 6. 60fps GPU Hypno Overlays
                 SectionCard(title = "Hypno Overlays (60fps GPU)") {
                     FlowRow(
@@ -1003,6 +1035,8 @@ fun InspectorPanel(
                     }
                 }
 
+                }
+                if (sectionFilter == InspectorSectionFilter.ALL || sectionFilter == InspectorSectionFilter.AUDIO_STUDIO) {
                 // 7. Meditative & Binaural Audio Studio
                 SectionCard(title = "Meditative & Binaural Audio") {
                     FlowRow(
@@ -1066,6 +1100,8 @@ fun InspectorPanel(
                     }
                 }
 
+                }
+                if (sectionFilter == InspectorSectionFilter.ALL || sectionFilter == InspectorSectionFilter.FONT_STYLE) {
                 // 8. Typography, Position & Custom Fonts
                 SectionCard(title = "Typography & Position") {
                     Row(
@@ -1140,6 +1176,8 @@ fun InspectorPanel(
                     )
                 }
 
+                }
+                if (sectionFilter == InspectorSectionFilter.ALL || sectionFilter == InspectorSectionFilter.TRANSITIONS) {
                 // 9. Clip Transitions
                 SectionCard(title = "Clip Transitions") {
                     FlowRow(
@@ -1166,6 +1204,7 @@ fun InspectorPanel(
                     }
                 }
 
+                }
                 Spacer(Modifier.height(8.dp))
             }
         }

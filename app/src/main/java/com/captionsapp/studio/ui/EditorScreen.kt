@@ -37,17 +37,13 @@ import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Surface
-import androidx.compose.material3.Tab
-import androidx.compose.material3.TabRow
-import androidx.compose.material3.TabRowDefaults
-import androidx.compose.material3.TabRowDefaults.tabIndicatorOffset
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -66,9 +62,16 @@ import com.captionsapp.studio.model.VideoClip
 import com.captionsapp.studio.model.aspectRatioDisplayLabel
 import com.captionsapp.studio.model.buildTimeline
 import com.captionsapp.studio.ui.components.ClipsPanel
+import com.captionsapp.studio.ui.components.FilmoraBottomToolbar
+import com.captionsapp.studio.ui.components.FilmoraTool
+import com.captionsapp.studio.ui.components.FilmoraToolDrawerHeader
+import com.captionsapp.studio.ui.components.FilmstripTimelineBar
+import com.captionsapp.studio.ui.components.FormatSettingsSheet
 import com.captionsapp.studio.ui.components.GalleryVideoPickerDialog
 import com.captionsapp.studio.ui.components.InspectorPanel
+import com.captionsapp.studio.ui.components.InspectorSectionFilter
 import com.captionsapp.studio.ui.components.PreviewPanel
+import com.captionsapp.studio.ui.components.TextDrawerSubTab
 import com.captionsapp.studio.ui.theme.BgDark
 import com.captionsapp.studio.ui.theme.BorderDark
 import com.captionsapp.studio.ui.theme.DangerRed
@@ -92,7 +95,14 @@ fun EditorScreen(viewModel: EditorViewModel = viewModel()) {
     val seekRequestMs by viewModel.seekRequestMs.collectAsState()
 
     var activeClipId by remember { mutableStateOf<String?>(null) }
+    var playbackTimeMs by remember { mutableLongStateOf(0L) }
+    var isPreviewPlaying by remember { mutableStateOf(false) }
     var galleryPickerMode by remember { mutableStateOf<GalleryPickerMode?>(null) }
+
+    // Filmora Mobile Studio bottom tool drawer state
+    var activeFilmoraTool by remember { mutableStateOf<FilmoraTool?>(null) }
+    var textDrawerSubTab by remember { mutableStateOf(TextDrawerSubTab.SCRIPT) }
+
     val snackbarHostState = remember { SnackbarHostState() }
 
     val timelinePlan = remember(
@@ -160,9 +170,18 @@ fun EditorScreen(viewModel: EditorViewModel = viewModel()) {
             EditorTopBar(
                 aspectRatio = state.aspectRatio,
                 firstClip = state.clips.firstOrNull(),
+                exportShortSidePx = state.exportConfig.shortSidePx,
                 isExporting = state.exportState is ExportProgressState.Running,
                 canExport = state.clips.isNotEmpty(),
                 onSelectAspectRatio = { viewModel.setAspectRatio(it) },
+                onCycleExportQuality = {
+                    val next = when (state.exportConfig.shortSidePx) {
+                        720 -> 1080
+                        1080 -> 2160
+                        else -> 720
+                    }
+                    viewModel.setExportQuality(next)
+                },
                 onExportClick = { viewModel.startExport() }
             )
         }
@@ -171,7 +190,7 @@ fun EditorScreen(viewModel: EditorViewModel = viewModel()) {
             modifier = Modifier
                 .fillMaxSize()
                 .padding(innerPadding)
-                .padding(10.dp)
+                .padding(horizontal = 8.dp, vertical = 6.dp)
         ) {
             val isWideTablet = maxWidth >= 820.dp
             val activeSegCount = if (timelinePlan.isVoiceSynced) {
@@ -181,6 +200,7 @@ fun EditorScreen(viewModel: EditorViewModel = viewModel()) {
             }
 
             if (isWideTablet) {
+                // Wide Tablet 3-Pane Studio + Horizontal Filmstrip Timeline beneath Preview
                 Row(
                     modifier = Modifier.fillMaxSize(),
                     horizontalArrangement = Arrangement.spacedBy(10.dp)
@@ -192,30 +212,59 @@ fun EditorScreen(viewModel: EditorViewModel = viewModel()) {
                         viewModel = viewModel,
                         onPickVideos = { galleryPickerMode = GalleryPickerMode.MULTI_CLIPS },
                         modifier = Modifier
-                            .width(324.dp)
+                            .width(320.dp)
                             .fillMaxHeight()
                     )
 
-                    PreviewPanel(
-                        state = state,
-                        plan = timelinePlan,
-                        focusEmojiBitmap = focusEmojiBitmap,
-                        seekRequestMs = seekRequestMs,
-                        onSeekRequestConsumed = { viewModel.consumeSeekRequest() },
-                        onActiveClipChanged = { activeClipId = it },
-                        onPlayingChanged = { viewModel.setPreviewPlaying(it) },
-                        onStopAuditionAudio = { viewModel.stopAuditionAudio() },
-                        onUpdateFraming = { id, z, px, py -> viewModel.updateClipFraming(id, z, px, py) },
-                        onFitFraming = { id -> viewModel.fitClipInFrame(id) },
-                        onResetFraming = { id -> viewModel.resetClipFraming(id) },
-                        onUpdateCaptionTransform = { x, y, sz -> viewModel.updateCaptionTransform(x, y, sz) },
-                        onResetCaptionPosition = { viewModel.resetCaptionPosition() },
-                        onSelectExportQuality = { viewModel.setExportQuality(it) },
-                        onKeepAudioChanged = { viewModel.setKeepClipAudio(it) },
+                    Column(
                         modifier = Modifier
                             .weight(1f)
-                            .fillMaxHeight()
-                    )
+                            .fillMaxHeight(),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        PreviewPanel(
+                            state = state,
+                            plan = timelinePlan,
+                            focusEmojiBitmap = focusEmojiBitmap,
+                            seekRequestMs = seekRequestMs,
+                            onSeekRequestConsumed = { viewModel.consumeSeekRequest() },
+                            onActiveClipChanged = { activeClipId = it },
+                            onPlayingChanged = {
+                                isPreviewPlaying = it
+                                viewModel.setPreviewPlaying(it)
+                            },
+                            onStopAuditionAudio = { viewModel.stopAuditionAudio() },
+                            onUpdateFraming = { id, z, px, py -> viewModel.updateClipFraming(id, z, px, py) },
+                            onFitFraming = { id -> viewModel.fitClipInFrame(id) },
+                            onResetFraming = { id -> viewModel.resetClipFraming(id) },
+                            onUpdateCaptionTransform = { x, y, sz -> viewModel.updateCaptionTransform(x, y, sz) },
+                            onResetCaptionPosition = { viewModel.resetCaptionPosition() },
+                            onSelectExportQuality = { viewModel.setExportQuality(it) },
+                            onKeepAudioChanged = { viewModel.setKeepClipAudio(it) },
+                            onCurrentTimeChanged = { playbackTimeMs = it },
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .weight(1f)
+                        )
+
+                        FilmstripTimelineBar(
+                            state = state,
+                            plan = timelinePlan,
+                            currentTimeMs = playbackTimeMs,
+                            isPlaying = isPreviewPlaying,
+                            activeClipId = activeClipId,
+                            onScrubTimeMs = { viewModel.requestSeekTo(it) },
+                            onAddClipsClick = { galleryPickerMode = GalleryPickerMode.MULTI_CLIPS },
+                            onClipTap = { entry, _ -> viewModel.requestSeekTo(entry.startTimeMs) },
+                            onTextTrackClick = { viewModel.requestSeekTo(playbackTimeMs) },
+                            onAudioTrackClick = { audioPickerLauncher.launch(arrayOf("audio/*")) },
+                            onToggleClipAudio = { viewModel.setKeepClipAudio(!state.exportConfig.keepClipAudio) },
+                            compactHeight = true,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(146.dp)
+                        )
+                    }
 
                     InspectorPanel(
                         state = state,
@@ -227,15 +276,19 @@ fun EditorScreen(viewModel: EditorViewModel = viewModel()) {
                         onPickVoiceAudio = { voiceAudioPickerLauncher.launch(arrayOf("audio/*")) },
                         onPickVoiceVideo = { galleryPickerMode = GalleryPickerMode.VOICE_VIDEO },
                         modifier = Modifier
-                            .width(348.dp)
+                            .width(344.dp)
                             .fillMaxHeight()
                     )
                 }
             } else {
-                var selectedTab by remember { mutableIntStateOf(0) }
+                // Filmora-Style Mobile Studio:
+                // Top: Large Interactive Preview Canvas + centered Play/Pause & Video/Text layer strip
+                // Bottom (default): Horizontal Multi-Track Filmstrip Timeline + Scrollable Bottom Icon Toolbar
+                // Bottom (tool active): Focused Filmora Tool Drawer ('X' | Title/Sub-Tabs | '✓')
+                val toolOpen = activeFilmoraTool != null
                 Column(
                     modifier = Modifier.fillMaxSize(),
-                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
                     PreviewPanel(
                         state = state,
@@ -244,7 +297,10 @@ fun EditorScreen(viewModel: EditorViewModel = viewModel()) {
                         seekRequestMs = seekRequestMs,
                         onSeekRequestConsumed = { viewModel.consumeSeekRequest() },
                         onActiveClipChanged = { activeClipId = it },
-                        onPlayingChanged = { viewModel.setPreviewPlaying(it) },
+                        onPlayingChanged = {
+                            isPreviewPlaying = it
+                            viewModel.setPreviewPlaying(it)
+                        },
                         onStopAuditionAudio = { viewModel.stopAuditionAudio() },
                         onUpdateFraming = { id, z, px, py -> viewModel.updateClipFraming(id, z, px, py) },
                         onFitFraming = { id -> viewModel.fitClipInFrame(id) },
@@ -253,60 +309,141 @@ fun EditorScreen(viewModel: EditorViewModel = viewModel()) {
                         onResetCaptionPosition = { viewModel.resetCaptionPosition() },
                         onSelectExportQuality = { viewModel.setExportQuality(it) },
                         onKeepAudioChanged = { viewModel.setKeepClipAudio(it) },
+                        compactFilmoraMode = true,
+                        onCurrentTimeChanged = { playbackTimeMs = it },
                         modifier = Modifier
                             .fillMaxWidth()
-                            .weight(0.45f)
+                            .weight(if (toolOpen) 0.42f else 0.52f)
                     )
 
-                    TabRow(
-                        selectedTabIndex = selectedTab,
-                        containerColor = PanelDark,
-                        contentColor = PinkAccent,
-                        indicator = { tabPositions ->
-                            TabRowDefaults.SecondaryIndicator(
-                                Modifier.tabIndicatorOffset(tabPositions[selectedTab]),
-                                color = PinkAccent
-                            )
-                        },
-                        modifier = Modifier.clip(RoundedCornerShape(10.dp))
-                    ) {
-                        Tab(
-                            selected = selectedTab == 0,
-                            onClick = { selectedTab = 0 },
-                            text = { Text("Clips (${state.clips.size})", fontSize = 12.sp) }
-                        )
-                        Tab(
-                            selected = selectedTab == 1,
-                            onClick = { selectedTab = 1 },
-                            text = { Text("Captions, FX & Audio", fontSize = 12.sp) }
-                        )
-                    }
-
-                    if (selectedTab == 0) {
-                        ClipsPanel(
+                    if (!toolOpen) {
+                        FilmstripTimelineBar(
                             state = state,
-                            segments = timelinePlan.segments,
+                            plan = timelinePlan,
+                            currentTimeMs = playbackTimeMs,
+                            isPlaying = isPreviewPlaying,
                             activeClipId = activeClipId,
-                            viewModel = viewModel,
-                            onPickVideos = { galleryPickerMode = GalleryPickerMode.MULTI_CLIPS },
+                            onScrubTimeMs = { viewModel.requestSeekTo(it) },
+                            onAddClipsClick = { galleryPickerMode = GalleryPickerMode.MULTI_CLIPS },
+                            onClipTap = { entry, alreadySelected ->
+                                viewModel.requestSeekTo(entry.startTimeMs)
+                                if (alreadySelected) {
+                                    activeFilmoraTool = FilmoraTool.CLIPS
+                                }
+                            },
+                            onTextTrackClick = {
+                                textDrawerSubTab = TextDrawerSubTab.SCRIPT
+                                activeFilmoraTool = FilmoraTool.TEXT
+                            },
+                            onAudioTrackClick = {
+                                activeFilmoraTool = if (state.voice.sourceUri != null) {
+                                    FilmoraTool.VOICE_AI
+                                } else {
+                                    FilmoraTool.AUDIO
+                                }
+                            },
+                            onToggleClipAudio = { viewModel.setKeepClipAudio(!state.exportConfig.keepClipAudio) },
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .weight(0.55f)
+                                .weight(0.48f)
+                        )
+
+                        FilmoraBottomToolbar(
+                            state = state,
+                            activeTool = activeFilmoraTool,
+                            onSelectTool = { tool ->
+                                if (tool == FilmoraTool.TEXT) {
+                                    textDrawerSubTab = TextDrawerSubTab.SCRIPT
+                                } else if (tool == FilmoraTool.TEMPLATES) {
+                                    textDrawerSubTab = TextDrawerSubTab.TEMPLATE
+                                }
+                                activeFilmoraTool = tool
+                            }
                         )
                     } else {
-                        InspectorPanel(
-                            state = state,
-                            words = timelinePlan.words,
-                            segmentCount = activeSegCount,
-                            viewModel = viewModel,
-                            onPickCustomFont = { fontPickerLauncher.launch(arrayOf("*/*")) },
-                            onPickCustomAudio = { audioPickerLauncher.launch(arrayOf("audio/*")) },
-                            onPickVoiceAudio = { voiceAudioPickerLauncher.launch(arrayOf("audio/*")) },
-                            onPickVoiceVideo = { galleryPickerMode = GalleryPickerMode.VOICE_VIDEO },
+                        val currentTool = activeFilmoraTool!!
+                        val isTextSuite = currentTool == FilmoraTool.TEXT || currentTool == FilmoraTool.TEMPLATES
+
+                        Column(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .weight(0.55f)
-                        )
+                                .weight(0.58f)
+                        ) {
+                            FilmoraToolDrawerHeader(
+                                title = currentTool.drawerTitle,
+                                textSubTab = if (isTextSuite) textDrawerSubTab else null,
+                                onSelectTextSubTab = { sub ->
+                                    textDrawerSubTab = sub
+                                    activeFilmoraTool = if (sub == TextDrawerSubTab.TEMPLATE) {
+                                        FilmoraTool.TEMPLATES
+                                    } else {
+                                        FilmoraTool.TEXT
+                                    }
+                                },
+                                onClose = { activeFilmoraTool = null }
+                            )
+
+                            when (currentTool) {
+                                FilmoraTool.CLIPS -> {
+                                    ClipsPanel(
+                                        state = state,
+                                        segments = timelinePlan.segments,
+                                        activeClipId = activeClipId,
+                                        viewModel = viewModel,
+                                        onPickVideos = { galleryPickerMode = GalleryPickerMode.MULTI_CLIPS },
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .weight(1f)
+                                    )
+                                }
+
+                                FilmoraTool.FORMAT -> {
+                                    FormatSettingsSheet(
+                                        state = state,
+                                        firstClip = state.clips.firstOrNull(),
+                                        onSelectAspectRatio = { viewModel.setAspectRatio(it) },
+                                        onSelectExportQuality = { viewModel.setExportQuality(it) },
+                                        onKeepAudioChanged = { viewModel.setKeepClipAudio(it) },
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .weight(1f)
+                                    )
+                                }
+
+                                else -> {
+                                    val filter = when {
+                                        isTextSuite -> when (textDrawerSubTab) {
+                                            TextDrawerSubTab.SCRIPT -> InspectorSectionFilter.TEXT_SCRIPT
+                                            TextDrawerSubTab.TEMPLATE -> InspectorSectionFilter.TEMPLATES_FX
+                                            TextDrawerSubTab.STYLE -> InspectorSectionFilter.FONT_STYLE
+                                        }
+                                        currentTool == FilmoraTool.DEPTH_FX -> InspectorSectionFilter.DEPTH_BODY_VFX
+                                        currentTool == FilmoraTool.HYPNO -> InspectorSectionFilter.HYPNO_FOCUS
+                                        currentTool == FilmoraTool.VOICE_AI -> InspectorSectionFilter.VOICE_AI
+                                        currentTool == FilmoraTool.AUDIO -> InspectorSectionFilter.AUDIO_STUDIO
+                                        currentTool == FilmoraTool.PRESETS -> InspectorSectionFilter.PRESETS
+                                        currentTool == FilmoraTool.TRANSITIONS -> InspectorSectionFilter.TRANSITIONS
+                                        else -> InspectorSectionFilter.ALL
+                                    }
+
+                                    InspectorPanel(
+                                        state = state,
+                                        words = timelinePlan.words,
+                                        segmentCount = activeSegCount,
+                                        viewModel = viewModel,
+                                        onPickCustomFont = { fontPickerLauncher.launch(arrayOf("*/*")) },
+                                        onPickCustomAudio = { audioPickerLauncher.launch(arrayOf("audio/*")) },
+                                        onPickVoiceAudio = { voiceAudioPickerLauncher.launch(arrayOf("audio/*")) },
+                                        onPickVoiceVideo = { galleryPickerMode = GalleryPickerMode.VOICE_VIDEO },
+                                        sectionFilter = filter,
+                                        showHeader = false,
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .weight(1f)
+                                    )
+                                }
+                            }
+                        }
                     }
                 }
             }
@@ -356,64 +493,74 @@ fun EditorScreen(viewModel: EditorViewModel = viewModel()) {
 private fun EditorTopBar(
     aspectRatio: AspectRatioOption,
     firstClip: VideoClip?,
+    exportShortSidePx: Int,
     isExporting: Boolean,
     canExport: Boolean,
     onSelectAspectRatio: (AspectRatioOption) -> Unit,
+    onCycleExportQuality: () -> Unit,
     onExportClick: () -> Unit
 ) {
     var ratioMenuOpen by remember { mutableStateOf(false) }
+    val qualityTag = when (exportShortSidePx) {
+        720 -> "720p"
+        2160 -> "4K"
+        else -> "1080p"
+    }
 
     Surface(
-        color = PanelDark,
+        color = Color(0xFF0C0C11),
         border = BorderStroke(1.dp, BorderDark)
     ) {
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 14.dp, vertical = 10.dp),
+                .padding(horizontal = 10.dp, vertical = 8.dp),
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically
         ) {
             Row(
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(10.dp)
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 Box(
                     modifier = Modifier
-                        .size(34.dp)
-                        .clip(RoundedCornerShape(9.dp))
+                        .size(30.dp)
+                        .clip(RoundedCornerShape(8.dp))
                         .background(Brush.linearGradient(listOf(PinkAccent, PurpleAccent))),
                     contentAlignment = Alignment.Center
                 ) {
-                    Text("CM", color = Color(0xFF130B12), fontSize = 13.sp, fontWeight = FontWeight.ExtraBold)
+                    Text("CM", color = Color(0xFF130B12), fontSize = 11.sp, fontWeight = FontWeight.ExtraBold)
                 }
-                Column {
-                    Text("CaptionsAPP", color = TextPrimary, fontSize = 15.sp, fontWeight = FontWeight.Bold)
-                    Text("Native Media3 Caption Studio", color = TextMuted, fontSize = 11.sp)
-                }
+                Text("CaptionsAPP", color = TextPrimary, fontSize = 14.sp, fontWeight = FontWeight.Bold)
             }
 
             Row(
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(10.dp)
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
             ) {
+                // Compact Aspect Ratio Pill
                 Box {
                     Row(
                         modifier = Modifier
-                            .clip(RoundedCornerShape(9.dp))
+                            .clip(RoundedCornerShape(8.dp))
                             .background(PanelAlt)
-                            .border(1.dp, BorderDark, RoundedCornerShape(9.dp))
+                            .border(1.dp, BorderDark, RoundedCornerShape(8.dp))
                             .clickable { ratioMenuOpen = true }
-                            .padding(horizontal = 10.dp, vertical = 7.dp),
+                            .padding(horizontal = 8.dp, vertical = 5.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
+                        val compactRatioLabel = when (aspectRatio) {
+                            AspectRatioOption.ORIGINAL -> aspectRatioDisplayLabel(aspectRatio, firstClip)
+                                .replace("Original (1st Clip)", "Original")
+                            else -> aspectRatio.label.substringBefore(" ")
+                        }
                         Text(
-                            text = aspectRatioDisplayLabel(aspectRatio, firstClip),
+                            text = compactRatioLabel,
                             color = TextPrimary,
-                            fontSize = 12.sp,
-                            fontWeight = FontWeight.Medium
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.SemiBold
                         )
-                        Icon(Icons.Default.ArrowDropDown, contentDescription = null, tint = TextMuted, modifier = Modifier.size(18.dp))
+                        Icon(Icons.Default.ArrowDropDown, contentDescription = null, tint = TextMuted, modifier = Modifier.size(16.dp))
                     }
 
                     DropdownMenu(
@@ -439,6 +586,24 @@ private fun EditorTopBar(
                     }
                 }
 
+                // Quick tap-to-cycle Resolution Pill (720p / 1080p / 4K)
+                Box(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(8.dp))
+                        .background(PanelAlt)
+                        .border(1.dp, BorderDark, RoundedCornerShape(8.dp))
+                        .clickable { onCycleExportQuality() }
+                        .padding(horizontal = 8.dp, vertical = 6.dp)
+                ) {
+                    Text(
+                        text = qualityTag,
+                        color = TextPrimary,
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.Bold
+                    )
+                }
+
+                // Crisp Filmora-style Export Button
                 Button(
                     onClick = onExportClick,
                     enabled = canExport && !isExporting,
@@ -447,12 +612,12 @@ private fun EditorTopBar(
                         containerColor = PinkAccent,
                         contentColor = Color(0xFF130B12)
                     ),
-                    contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp),
-                    modifier = Modifier.height(36.dp)
+                    contentPadding = PaddingValues(horizontal = 11.dp, vertical = 6.dp),
+                    modifier = Modifier.height(32.dp)
                 ) {
-                    Icon(Icons.Default.Download, contentDescription = null, modifier = Modifier.size(16.dp))
-                    Spacer(Modifier.width(6.dp))
-                    Text("Export MP4", fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                    Icon(Icons.Default.Download, contentDescription = null, modifier = Modifier.size(14.dp))
+                    Spacer(Modifier.width(4.dp))
+                    Text("Export", fontSize = 11.sp, fontWeight = FontWeight.ExtraBold)
                 }
             }
         }

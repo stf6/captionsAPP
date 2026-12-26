@@ -156,7 +156,9 @@ fun PreviewPanel(
     onResetCaptionPosition: () -> Unit,
     onSelectExportQuality: (Int) -> Unit,
     onKeepAudioChanged: (Boolean) -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    compactFilmoraMode: Boolean = false,
+    onCurrentTimeChanged: (Long) -> Unit = {}
 ) {
     val context = LocalContext.current
     val hostView = LocalView.current
@@ -272,6 +274,10 @@ fun PreviewPanel(
     LaunchedEffect(isPlaying) {
         onPlayingChanged(isPlaying)
         if (isPlaying) animReplayElapsedMs = null
+    }
+
+    LaunchedEffect(currentTimeMs) {
+        onCurrentTimeChanged(currentTimeMs)
     }
 
     LaunchedEffect(state.ambientPreviewUri, state.ambient.preset) {
@@ -500,12 +506,27 @@ fun PreviewPanel(
         jumpToGlobalTime(preserved, keepPlaying = isPlaying)
     }
 
+    fun scrubToGlobalTime(targetMs: Long) {
+        if (plan.entries.isEmpty()) return
+        val pos = findEntryAt(plan, targetMs) ?: return
+        val entry = pos.entry
+        if (entry.entryIndex == activeEntryIdx && players[activeSlot].playbackState != Player.STATE_IDLE) {
+            players[0].pause()
+            players[1].pause()
+            currentTimeMs = pos.globalTimeMs
+            players[activeSlot].seekTo(pos.localTimeMs.coerceIn(0L, max(0L, entry.durationMs - 1L)))
+            syncVoicePosition(pos.globalTimeMs, shouldPlay = false)
+        } else {
+            jumpToGlobalTime(targetMs, keepPlaying = false)
+        }
+    }
+
     LaunchedEffect(seekRequestMs, plan) {
         val req = seekRequestMs ?: return@LaunchedEffect
         onSeekRequestConsumed()
         if (plan.entries.isEmpty()) return@LaunchedEffect
         isPlaying = false
-        jumpToGlobalTime(req, keepPlaying = false)
+        scrubToGlobalTime(req)
     }
 
     LaunchedEffect(isPlaying, plan, isScrubbing) {
@@ -737,38 +758,40 @@ fun PreviewPanel(
 
     Surface(
         modifier = modifier,
-        color = PanelDark,
-        shape = RoundedCornerShape(14.dp),
-        border = BorderStroke(1.dp, BorderDark)
+        color = if (compactFilmoraMode) Color(0xFF0A0A0E) else PanelDark,
+        shape = RoundedCornerShape(if (compactFilmoraMode) 12.dp else 14.dp),
+        border = if (compactFilmoraMode) null else BorderStroke(1.dp, BorderDark)
     ) {
         Column(
             modifier = Modifier
                 .fillMaxSize()
-                .padding(14.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp)
+                .padding(if (compactFilmoraMode) 6.dp else 14.dp),
+            verticalArrangement = Arrangement.spacedBy(if (compactFilmoraMode) 6.dp else 8.dp)
         ) {
-            // Header
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Text(
-                    text = "LIVE PREVIEW",
-                    color = TextPrimary,
-                    fontSize = 13.sp,
-                    fontWeight = FontWeight.Bold,
-                    letterSpacing = 0.8.sp
-                )
-                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    if (depthMaskActive) {
-                        BadgePill("Depth AI")
+            // Header (hidden in Filmora phone mode to maximize canvas size)
+            if (!compactFilmoraMode) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = "LIVE PREVIEW",
+                        color = TextPrimary,
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.Bold,
+                        letterSpacing = 0.8.sp
+                    )
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        if (depthMaskActive) {
+                            BadgePill("Depth AI")
+                        }
+                        if (plan.isVoiceSynced) {
+                            BadgePill("Voice-Synced")
+                        }
+                        BadgePill(ratioBadgeText)
+                        BadgePill("${"%.1f".format(plan.totalDurationMs / 1000f)}s total")
                     }
-                    if (plan.isVoiceSynced) {
-                        BadgePill("Voice-Synced")
-                    }
-                    BadgePill(ratioBadgeText)
-                    BadgePill("${"%.1f".format(plan.totalDurationMs / 1000f)}s total")
                 }
             }
 
@@ -777,10 +800,10 @@ fun PreviewPanel(
                 modifier = Modifier
                     .fillMaxWidth()
                     .weight(1f)
-                    .clip(RoundedCornerShape(12.dp))
+                    .clip(RoundedCornerShape(if (compactFilmoraMode) 10.dp else 12.dp))
                     .background(Color(0xFF07070A))
-                    .border(1.dp, BorderDark, RoundedCornerShape(12.dp))
-                    .padding(10.dp),
+                    .border(1.dp, BorderDark.copy(alpha = if (compactFilmoraMode) 0.5f else 1f), RoundedCornerShape(if (compactFilmoraMode) 10.dp else 12.dp))
+                    .padding(if (compactFilmoraMode) 4.dp else 10.dp),
                 contentAlignment = Alignment.Center
             ) {
                 val frameModifier = if (resolvedRatio <= 1f) {
@@ -1313,198 +1336,283 @@ fun PreviewPanel(
                 }
             }
 
-            // Interactive Layer & Framing Bar (works for both Video & All Captions)
+            // Interactive Layer, Framing & Transport Bar
             val textModified =
                 abs(state.style.posXPercent - 50f) > 0.5f || abs(state.style.posYPercent - 50f) > 0.5f
             val videoModified = activeClip != null &&
                 (abs(activeClip.zoom - 1f) > 0.02f || abs(activeClip.panX) > 0.01f || abs(activeClip.panY) > 0.01f)
 
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .border(1.dp, BorderDark, RoundedCornerShape(9.dp))
-                    .background(PanelAlt, RoundedCornerShape(9.dp))
-                    .padding(horizontal = 8.dp, vertical = 5.dp),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Row(
-                    horizontalArrangement = Arrangement.spacedBy(5.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    FramingChip("Video", highlight = editLayer == PreviewEditLayer.VIDEO) {
-                        editLayer = PreviewEditLayer.VIDEO
-                    }
-                    FramingChip("Text", highlight = editLayer == PreviewEditLayer.TEXT) {
-                        editLayer = PreviewEditLayer.TEXT
-                    }
-                    val statusLabel = when {
-                        snappedCenterX && snappedCenterY -> "Centered ✓"
-                        snappedCenterX -> "Center X ✓"
-                        snappedCenterY -> "Center Y ✓"
-                        editLayer == PreviewEditLayer.TEXT -> "${state.style.fontSizePx.roundToInt()}px"
-                        activeClip != null -> "${"%.2f".format(activeClip.zoom)}×"
-                        else -> "Tap text"
-                    }
-                    Text(
-                        text = statusLabel,
-                        color = if (snappedCenterX || snappedCenterY || editLayer == PreviewEditLayer.TEXT) PinkAccent else TextMuted,
-                        fontSize = 10.sp,
-                        fontWeight = FontWeight.SemiBold
-                    )
-                }
-
-                if (editLayer == PreviewEditLayer.TEXT) {
-                    Row(
-                        horizontalArrangement = Arrangement.spacedBy(5.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        FramingChip("A-") {
-                            onUpdateCaptionTransform(
-                                state.style.posXPercent,
-                                state.style.posYPercent,
-                                (state.style.fontSizePx - 10f).coerceIn(48f, 240f)
-                            )
-                        }
-                        FramingChip("A+") {
-                            onUpdateCaptionTransform(
-                                state.style.posXPercent,
-                                state.style.posYPercent,
-                                (state.style.fontSizePx + 10f).coerceIn(48f, 240f)
-                            )
-                        }
-                        FramingChip("Center", highlight = textModified) {
-                            onResetCaptionPosition()
-                        }
-                    }
-                } else if (activeClip != null) {
-                    Row(
-                        horizontalArrangement = Arrangement.spacedBy(5.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        FramingChip("-") {
-                            onUpdateFraming(activeClip.id, (activeClip.zoom - 0.15f).coerceIn(0.25f, 4f), activeClip.panX, activeClip.panY)
-                        }
-                        FramingChip("+") {
-                            onUpdateFraming(activeClip.id, (activeClip.zoom + 0.15f).coerceIn(0.25f, 4f), activeClip.panX, activeClip.panY)
-                        }
-                        FramingChip("Fit") { onFitFraming(activeClip.id) }
-                        FramingChip("Reset", highlight = videoModified) { onResetFraming(activeClip.id) }
-                    }
-                }
-            }
-
-            // Transport Bar
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(10.dp)
-            ) {
-                Button(
-                    onClick = {
-                        if (plan.entries.isEmpty()) return@Button
-                        if (isPlaying) {
-                            isPlaying = false
-                            players[0].pause()
-                            players[1].pause()
-                            voicePlayer.pause()
-                        } else {
-                            onStopAuditionAudio()
-                            if (currentTimeMs >= plan.totalDurationMs - 30L) {
-                                jumpToGlobalTime(0L, keepPlaying = true)
-                            } else {
-                                syncVoicePosition(currentTimeMs, shouldPlay = true)
-                            }
-                            isPlaying = true
-                        }
-                    },
-                    enabled = plan.entries.isNotEmpty(),
-                    shape = RoundedCornerShape(9.dp),
-                    colors = ButtonDefaults.buttonColors(
-                        containerColor = PinkAccent,
-                        contentColor = Color(0xFF130B12)
-                    ),
-                    contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp),
-                    modifier = Modifier.height(38.dp)
-                ) {
-                    Icon(
-                        imageVector = if (isPlaying) Icons.Default.Pause else Icons.Default.PlayArrow,
-                        contentDescription = null,
-                        modifier = Modifier.size(18.dp)
-                    )
-                    Text(
-                        text = if (isPlaying) " Pause" else " Play",
-                        fontSize = 13.sp,
-                        fontWeight = FontWeight.Bold
-                    )
-                }
-
-                val maxMs = max(1L, plan.totalDurationMs).toFloat()
-                Slider(
-                    value = currentTimeMs.toFloat().coerceIn(0f, maxMs),
-                    onValueChange = { v ->
-                        isScrubbing = true
+            val togglePlayAction = {
+                if (plan.entries.isNotEmpty()) {
+                    if (isPlaying) {
                         isPlaying = false
-                        val targetMs = v.roundToLong()
-                        jumpToGlobalTime(targetMs, keepPlaying = false)
-                    },
-                    onValueChangeFinished = { isScrubbing = false },
-                    valueRange = 0f..maxMs,
-                    enabled = plan.entries.isNotEmpty(),
-                    colors = SliderDefaults.colors(thumbColor = PinkAccent, activeTrackColor = PinkAccent),
-                    modifier = Modifier.weight(1f)
-                )
-
-                Text(
-                    text = "${"%.1f".format(currentTimeMs / 1000f)}s / ${"%.1f".format(plan.totalDurationMs / 1000f)}s",
-                    color = TextMuted,
-                    fontSize = 11.sp
-                )
+                        players[0].pause()
+                        players[1].pause()
+                        voicePlayer.pause()
+                    } else {
+                        onStopAuditionAudio()
+                        if (currentTimeMs >= plan.totalDurationMs - 30L) {
+                            jumpToGlobalTime(0L, keepPlaying = true)
+                        } else {
+                            syncVoicePosition(currentTimeMs, shouldPlay = true)
+                        }
+                        isPlaying = true
+                    }
+                }
             }
 
-            // Quick Export Bar
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .border(1.dp, BorderDark, RoundedCornerShape(9.dp))
-                    .background(PanelAlt, RoundedCornerShape(9.dp))
-                    .padding(horizontal = 10.dp, vertical = 6.dp),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
+            if (compactFilmoraMode) {
+                // Filmora-style single sleek transport + layer strip directly beneath preview video
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(38.dp)
+                        .padding(horizontal = 4.dp)
+                ) {
+                    // Left: Video / Text layer toggle + status
+                    Row(
+                        modifier = Modifier.align(Alignment.CenterStart),
+                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        FramingChip("Video", highlight = editLayer == PreviewEditLayer.VIDEO) {
+                            editLayer = PreviewEditLayer.VIDEO
+                        }
+                        FramingChip("Text", highlight = editLayer == PreviewEditLayer.TEXT) {
+                            editLayer = PreviewEditLayer.TEXT
+                        }
+                        if (snappedCenterX || snappedCenterY) {
+                            Text(
+                                text = if (snappedCenterX && snappedCenterY) "Center ✓" else "Snap ✓",
+                                color = PinkAccent,
+                                fontSize = 9.sp,
+                                fontWeight = FontWeight.Bold
+                            )
+                        }
+                    }
+
+                    // Center: Iconic Filmora Play / Pause button
+                    Box(
+                        modifier = Modifier
+                            .align(Alignment.Center)
+                            .size(34.dp)
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(if (plan.entries.isNotEmpty()) Color.White else PanelAlt)
+                            .clickable(enabled = plan.entries.isNotEmpty()) { togglePlayAction() },
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(
+                            imageVector = if (isPlaying) Icons.Default.Pause else Icons.Default.PlayArrow,
+                            contentDescription = if (isPlaying) "Pause" else "Play",
+                            tint = if (plan.entries.isNotEmpty()) Color(0xFF111118) else TextMuted,
+                            modifier = Modifier.size(20.dp)
+                        )
+                    }
+
+                    // Right: Quick contextual controls (A-/A+/Center for Text, Fit/Reset for Video)
+                    Row(
+                        modifier = Modifier.align(Alignment.CenterEnd),
+                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        if (editLayer == PreviewEditLayer.TEXT) {
+                            FramingChip("A-") {
+                                onUpdateCaptionTransform(
+                                    state.style.posXPercent,
+                                    state.style.posYPercent,
+                                    (state.style.fontSizePx - 10f).coerceIn(48f, 240f)
+                                )
+                            }
+                            FramingChip("A+") {
+                                onUpdateCaptionTransform(
+                                    state.style.posXPercent,
+                                    state.style.posYPercent,
+                                    (state.style.fontSizePx + 10f).coerceIn(48f, 240f)
+                                )
+                            }
+                            FramingChip("Center", highlight = textModified) {
+                                onResetCaptionPosition()
+                            }
+                        } else if (activeClip != null) {
+                            FramingChip("Fit") { onFitFraming(activeClip.id) }
+                            FramingChip("Reset", highlight = videoModified) { onResetFraming(activeClip.id) }
+                        } else if (depthMaskActive) {
+                            BadgePill("Depth AI")
+                        }
+                    }
+                }
+            } else {
                 Row(
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .border(1.dp, BorderDark, RoundedCornerShape(9.dp))
+                        .background(PanelAlt, RoundedCornerShape(9.dp))
+                        .padding(horizontal = 8.dp, vertical = 5.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Text("Export:", color = TextMuted, fontSize = 11.sp)
-                    listOf(720 to "720p", 1080 to "1080p", 2160 to "4K").forEach { (px, label) ->
-                        val selected = state.exportConfig.shortSidePx == px
-                        Box(
-                            modifier = Modifier
-                                .clip(RoundedCornerShape(6.dp))
-                                .background(if (selected) PinkAccent.copy(alpha = 0.2f) else BgDark)
-                                .border(1.dp, if (selected) PinkAccent else BorderDark, RoundedCornerShape(6.dp))
-                                .clickable { onSelectExportQuality(px) }
-                                .padding(horizontal = 8.dp, vertical = 4.dp)
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(5.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        FramingChip("Video", highlight = editLayer == PreviewEditLayer.VIDEO) {
+                            editLayer = PreviewEditLayer.VIDEO
+                        }
+                        FramingChip("Text", highlight = editLayer == PreviewEditLayer.TEXT) {
+                            editLayer = PreviewEditLayer.TEXT
+                        }
+                        val statusLabel = when {
+                            snappedCenterX && snappedCenterY -> "Centered ✓"
+                            snappedCenterX -> "Center X ✓"
+                            snappedCenterY -> "Center Y ✓"
+                            editLayer == PreviewEditLayer.TEXT -> "${state.style.fontSizePx.roundToInt()}px"
+                            activeClip != null -> "${"%.2f".format(activeClip.zoom)}×"
+                            else -> "Tap text"
+                        }
+                        Text(
+                            text = statusLabel,
+                            color = if (snappedCenterX || snappedCenterY || editLayer == PreviewEditLayer.TEXT) PinkAccent else TextMuted,
+                            fontSize = 10.sp,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                    }
+
+                    if (editLayer == PreviewEditLayer.TEXT) {
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(5.dp),
+                            verticalAlignment = Alignment.CenterVertically
                         ) {
-                            Text(
-                                text = label,
-                                color = if (selected) PinkAccent else TextMuted,
-                                fontSize = 11.sp,
-                                fontWeight = FontWeight.SemiBold
-                            )
+                            FramingChip("A-") {
+                                onUpdateCaptionTransform(
+                                    state.style.posXPercent,
+                                    state.style.posYPercent,
+                                    (state.style.fontSizePx - 10f).coerceIn(48f, 240f)
+                                )
+                            }
+                            FramingChip("A+") {
+                                onUpdateCaptionTransform(
+                                    state.style.posXPercent,
+                                    state.style.posYPercent,
+                                    (state.style.fontSizePx + 10f).coerceIn(48f, 240f)
+                                )
+                            }
+                            FramingChip("Center", highlight = textModified) {
+                                onResetCaptionPosition()
+                            }
+                        }
+                    } else if (activeClip != null) {
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(5.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            FramingChip("-") {
+                                onUpdateFraming(activeClip.id, (activeClip.zoom - 0.15f).coerceIn(0.25f, 4f), activeClip.panX, activeClip.panY)
+                            }
+                            FramingChip("+") {
+                                onUpdateFraming(activeClip.id, (activeClip.zoom + 0.15f).coerceIn(0.25f, 4f), activeClip.panX, activeClip.panY)
+                            }
+                            FramingChip("Fit") { onFitFraming(activeClip.id) }
+                            FramingChip("Reset", highlight = videoModified) { onResetFraming(activeClip.id) }
                         }
                     }
                 }
 
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Checkbox(
-                        checked = state.exportConfig.keepClipAudio,
-                        onCheckedChange = onKeepAudioChanged,
-                        colors = CheckboxDefaults.colors(checkedColor = PinkAccent),
-                        modifier = Modifier.size(20.dp)
+                // Transport Bar
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Button(
+                        onClick = { togglePlayAction() },
+                        enabled = plan.entries.isNotEmpty(),
+                        shape = RoundedCornerShape(9.dp),
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = PinkAccent,
+                            contentColor = Color(0xFF130B12)
+                        ),
+                        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp),
+                        modifier = Modifier.height(38.dp)
+                    ) {
+                        Icon(
+                            imageVector = if (isPlaying) Icons.Default.Pause else Icons.Default.PlayArrow,
+                            contentDescription = null,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Text(
+                            text = if (isPlaying) " Pause" else " Play",
+                            fontSize = 13.sp,
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
+
+                    val maxMs = max(1L, plan.totalDurationMs).toFloat()
+                    Slider(
+                        value = currentTimeMs.toFloat().coerceIn(0f, maxMs),
+                        onValueChange = { v ->
+                            isScrubbing = true
+                            isPlaying = false
+                            val targetMs = v.roundToLong()
+                            scrubToGlobalTime(targetMs)
+                        },
+                        onValueChangeFinished = { isScrubbing = false },
+                        valueRange = 0f..maxMs,
+                        enabled = plan.entries.isNotEmpty(),
+                        colors = SliderDefaults.colors(thumbColor = PinkAccent, activeTrackColor = PinkAccent),
+                        modifier = Modifier.weight(1f)
                     )
-                    Text(" Keep Clip Audio", color = TextMuted, fontSize = 11.sp)
+
+                    Text(
+                        text = "${"%.1f".format(currentTimeMs / 1000f)}s / ${"%.1f".format(plan.totalDurationMs / 1000f)}s",
+                        color = TextMuted,
+                        fontSize = 11.sp
+                    )
+                }
+
+                // Quick Export Bar
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .border(1.dp, BorderDark, RoundedCornerShape(9.dp))
+                        .background(PanelAlt, RoundedCornerShape(9.dp))
+                        .padding(horizontal = 10.dp, vertical = 6.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text("Export:", color = TextMuted, fontSize = 11.sp)
+                        listOf(720 to "720p", 1080 to "1080p", 2160 to "4K").forEach { (px, label) ->
+                            val selected = state.exportConfig.shortSidePx == px
+                            Box(
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(6.dp))
+                                    .background(if (selected) PinkAccent.copy(alpha = 0.2f) else BgDark)
+                                    .border(1.dp, if (selected) PinkAccent else BorderDark, RoundedCornerShape(6.dp))
+                                    .clickable { onSelectExportQuality(px) }
+                                    .padding(horizontal = 8.dp, vertical = 4.dp)
+                            ) {
+                                Text(
+                                    text = label,
+                                    color = if (selected) PinkAccent else TextMuted,
+                                    fontSize = 11.sp,
+                                    fontWeight = FontWeight.SemiBold
+                                )
+                            }
+                        }
+                    }
+
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Checkbox(
+                            checked = state.exportConfig.keepClipAudio,
+                            onCheckedChange = onKeepAudioChanged,
+                            colors = CheckboxDefaults.colors(checkedColor = PinkAccent),
+                            modifier = Modifier.size(20.dp)
+                        )
+                        Text(" Keep Clip Audio", color = TextMuted, fontSize = 11.sp)
+                    }
                 }
             }
         }

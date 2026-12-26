@@ -647,6 +647,10 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
         }
     }
 
+    fun requestSeekTo(timeMs: Long) {
+        _seekRequestMs.value = timeMs.coerceAtLeast(0L)
+    }
+
     fun consumeSeekRequest() {
         _seekRequestMs.value = null
     }
