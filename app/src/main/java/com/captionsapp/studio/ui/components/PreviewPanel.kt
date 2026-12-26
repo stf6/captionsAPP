@@ -597,6 +597,7 @@ fun PreviewPanel(
 
     val activePosition = remember(plan, currentTimeMs) { findEntryAt(plan, currentTimeMs) }
     val activeClip: VideoClip? = activePosition?.entry?.clip
+    val latestActiveClip by rememberUpdatedState(activeClip)
     val standbyClip: VideoClip? = plan.entries.getOrNull(standbyEntryIdx)?.clip
     val firstClip: VideoClip? = state.clips.firstOrNull()
 
@@ -705,7 +706,6 @@ fun PreviewPanel(
     val slot0Clip = if (activeSlot == 0) activeClip else standbyClip
     val slot1Clip = if (activeSlot == 1) activeClip else standbyClip
 
-    val latestActiveClip by rememberUpdatedState(activeClip)
     val latestStyle by rememberUpdatedState(state.style)
     val latestEditLayer by rememberUpdatedState(editLayer)
     val latestIsPlaying by rememberUpdatedState(isPlaying)
