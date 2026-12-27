@@ -28,6 +28,7 @@ import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.AutoFixHigh
 import androidx.compose.material.icons.filled.Bookmarks
 import androidx.compose.material.icons.filled.BrandingWatermark
+import androidx.compose.material.icons.filled.CropRotate
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.ContentCut
@@ -53,6 +54,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.captionsapp.studio.model.AmbientPreset
 import com.captionsapp.studio.model.AspectRatioOption
+import com.captionsapp.studio.model.CanvasBackgroundType
 import com.captionsapp.studio.model.EditorUiState
 import com.captionsapp.studio.model.HypnoOverlayType
 import com.captionsapp.studio.model.TransitionType
@@ -69,6 +71,7 @@ import com.captionsapp.studio.ui.theme.TextPrimary
 
 enum class FilmoraTool(val label: String, val drawerTitle: String, val icon: ImageVector) {
     CLIPS("Clips", "Clips & Trim", Icons.Default.ContentCut),
+    CANVAS("Edit/BG", "Canvas & Clip Edit", Icons.Default.CropRotate),
     TEXT("Text", "Text Studio", Icons.Default.Title),
     TEMPLATES("Templates", "Text Templates & FX", Icons.Default.AutoAwesome),
     WATERMARK("Watermark", "Watermarks", Icons.Default.BrandingWatermark),
@@ -124,6 +127,7 @@ fun FilmoraBottomToolbar(
                     FilmoraTool.AUDIO -> audioActive
                     FilmoraTool.TRANSITIONS -> transActive
                     FilmoraTool.WATERMARK -> state.watermarks.any { it.enabled && it.text.isNotBlank() }
+                    FilmoraTool.CANVAS -> state.canvasBackground.type != CanvasBackgroundType.BLACK
                     FilmoraTool.CLIPS -> state.clips.isNotEmpty()
                     else -> false
                 }

@@ -55,7 +55,10 @@ import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.foundation.Image
 import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.draw.blur
+import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.geometry.CornerRadius
@@ -67,7 +70,10 @@ import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.rotate
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.drawscope.clipRect
 import androidx.compose.ui.graphics.nativeCanvas
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.positionChanged
 import androidx.compose.ui.layout.onSizeChanged
@@ -94,6 +100,7 @@ import com.captionsapp.studio.engine.PersonDepthSegmenter
 import com.captionsapp.studio.model.ActiveTimelinePosition
 import com.captionsapp.studio.model.AmbientPreset
 import com.captionsapp.studio.model.BodyVfxType
+import com.captionsapp.studio.model.CanvasBackgroundType
 import com.captionsapp.studio.model.EditorUiState
 import com.captionsapp.studio.model.HypnoOverlayType
 import com.captionsapp.studio.model.TextAnimationType
@@ -446,7 +453,7 @@ fun PreviewPanel(
                     .setTrackTypeDisabled(C.TRACK_TYPE_AUDIO, disableAudio)
             )
         }
-        players[activeSlot].volume = if (disableAudio) 0f else 1f
+        players[activeSlot].volume = if (disableAudio) 0f else (activeClip?.volume ?: 1f).coerceIn(0f, 1f)
         players[1 - activeSlot].volume = 0f
     }
 
@@ -456,7 +463,7 @@ fun PreviewPanel(
             .setClippingConfiguration(
                 MediaItem.ClippingConfiguration.Builder()
                     .setStartPositionMs(entry.playbackStartMs)
-                    .setEndPositionMs(entry.playbackStartMs + entry.durationMs)
+                    .setEndPositionMs(entry.playbackStartMs + entry.sourceDurationMs)
                     .build()
             )
             .build()
@@ -464,9 +471,12 @@ fun PreviewPanel(
 
     fun cueSlot(slotIdx: Int, entry: TimelineEntry, startOffsetMs: Long, autoPlay: Boolean, muted: Boolean) {
         val p = players[slotIdx]
+        val spd = entry.clip.speed.coerceIn(0.25f, 8f)
+        val srcOffsetMs = (startOffsetMs * spd).roundToLong().coerceIn(0L, max(0L, entry.sourceDurationMs - 1L))
         p.playWhenReady = false
-        p.volume = if (muted) 0f else 1f
-        p.setMediaItem(buildClippedMediaItem(entry), startOffsetMs.coerceIn(0L, max(0L, entry.durationMs - 1L)))
+        p.setPlaybackSpeed(spd)
+        p.volume = if (muted) 0f else entry.clip.volume.coerceIn(0f, 1f)
+        p.setMediaItem(buildClippedMediaItem(entry), srcOffsetMs)
         p.prepare()
         p.playWhenReady = autoPlay
     }
@@ -524,7 +534,7 @@ fun PreviewPanel(
     }
 
     val playlistSignature = remember(plan.entries) {
-        plan.entries.joinToString(";") { "${it.playbackUri}|${it.playbackStartMs}|${it.durationMs}" }
+        plan.entries.joinToString(";") { "${it.playbackUri}|${it.playbackStartMs}|${it.sourceDurationMs}|${it.clip.speed}" }
     }
 
     LaunchedEffect(playlistSignature) {
@@ -555,7 +565,10 @@ fun PreviewPanel(
             players[0].pause()
             players[1].pause()
             currentTimeMs = pos.globalTimeMs
-            players[activeSlot].seekTo(pos.localTimeMs.coerceIn(0L, max(0L, entry.durationMs - 1L)))
+            val spd = entry.clip.speed.coerceIn(0.25f, 8f)
+            val srcSeekMs = (pos.localTimeMs * spd).roundToLong().coerceIn(0L, max(0L, entry.sourceDurationMs - 1L))
+            players[activeSlot].setPlaybackSpeed(spd)
+            players[activeSlot].seekTo(srcSeekMs)
             syncVoicePosition(pos.globalTimeMs, shouldPlay = false)
         } else {
             jumpToGlobalTime(targetMs, keepPlaying = false)
@@ -601,7 +614,12 @@ fun PreviewPanel(
             val activeP = players[activeSlot]
             val standbySlot = 1 - activeSlot
             val standbyP = players[standbySlot]
-            val localPos = activeP.currentPosition.coerceAtLeast(0L)
+            val curSpd = curEntry.clip.speed.coerceIn(0.25f, 8f)
+            if (abs(activeP.playbackParameters.speed - curSpd) > 0.01f) {
+                activeP.setPlaybackSpeed(curSpd)
+            }
+            activeP.volume = if (keepClipAudioLatest) curEntry.clip.volume.coerceIn(0f, 1f) else 0f
+            val localPos = (activeP.currentPosition.coerceAtLeast(0L) / curSpd).roundToLong()
             val remainingMs = curEntry.durationMs - localPos
 
             val nextIdx = (curEntry.entryIndex + 1) % plan.entries.size
@@ -624,7 +642,7 @@ fun PreviewPanel(
                 val nextEntry = plan.entries[nextIdx]
                 val wrappedToStart = nextIdx == 0
                 if (standbyEntryIdx == nextIdx) {
-                    standbyP.volume = if (keepClipAudioLatest) 1f else 0f
+                    standbyP.volume = if (keepClipAudioLatest) nextEntry.clip.volume.coerceIn(0f, 1f) else 0f
                     if (!standbyPreRolled) {
                         standbyP.playWhenReady = true
                         standbyP.play()
@@ -1249,6 +1267,56 @@ fun PreviewPanel(
                             resolvedRatio
                         )
 
+                        // Canvas Background behind video (visible when zoomed out, cropped, or rotated)
+                        when (state.canvasBackground.type) {
+                            CanvasBackgroundType.BLACK -> Unit
+                            CanvasBackgroundType.SOLID -> {
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxSize()
+                                        .zIndex(0f)
+                                        .background(Color(state.canvasBackground.colorArgb))
+                                )
+                            }
+                            CanvasBackgroundType.GRADIENT -> {
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxSize()
+                                        .zIndex(0f)
+                                        .background(
+                                            Brush.linearGradient(
+                                                colors = listOf(
+                                                    Color(state.canvasBackground.colorArgb),
+                                                    Color(state.canvasBackground.gradientEndArgb)
+                                                )
+                                            )
+                                        )
+                                )
+                            }
+                            CanvasBackgroundType.BLUR -> {
+                                val bgThumb = activeClip?.thumbnail
+                                if (bgThumb != null && !bgThumb.isRecycled) {
+                                    Image(
+                                        bitmap = bgThumb.asImageBitmap(),
+                                        contentDescription = null,
+                                        contentScale = ContentScale.Crop,
+                                        modifier = Modifier
+                                            .fillMaxSize()
+                                            .zIndex(0f)
+                                            .blur((state.canvasBackground.blurStrength * 0.34f).dp)
+                                            .alpha(0.86f)
+                                    )
+                                } else {
+                                    Box(
+                                        modifier = Modifier
+                                            .fillMaxSize()
+                                            .zIndex(0f)
+                                            .background(Color(0xFF1A1624))
+                                    )
+                                }
+                            }
+                        }
+
                         AndroidView(
                             factory = { ctx ->
                                 (LayoutInflater.from(ctx).inflate(R.layout.view_texture_player, null) as PlayerView).apply {
@@ -1265,11 +1333,34 @@ fun PreviewPanel(
                                 .zIndex(if (activeSlot == 0) 2f else 1f)
                                 .alpha(if (activeSlot == 0) 1f else 0f)
                                 .graphicsLayer {
-                                    val z = slot0Clip?.zoom ?: 1f
-                                    scaleX = s0BaseX * z
-                                    scaleY = s0BaseY * z
-                                    translationX = (slot0Clip?.panX ?: 0f) * frameWidthPx
-                                    translationY = (slot0Clip?.panY ?: 0f) * frameHeightPx
+                                    val c = slot0Clip
+                                    val z = c?.zoom ?: 1f
+                                    val fx = if (c?.flipH == true) -1f else 1f
+                                    val fy = if (c?.flipV == true) -1f else 1f
+                                    scaleX = s0BaseX * z * fx
+                                    scaleY = s0BaseY * z * fy
+                                    rotationZ = c?.rotationDeg ?: 0f
+                                    translationX = (c?.panX ?: 0f) * frameWidthPx
+                                    translationY = (c?.panY ?: 0f) * frameHeightPx
+                                }
+                                .drawWithContent {
+                                    val c = slot0Clip
+                                    val cl = (c?.cropLeft ?: 0f).coerceIn(0f, 0.45f)
+                                    val ct = (c?.cropTop ?: 0f).coerceIn(0f, 0.45f)
+                                    val cr = (c?.cropRight ?: 0f).coerceIn(0f, 0.45f)
+                                    val cb = (c?.cropBottom ?: 0f).coerceIn(0f, 0.45f)
+                                    if (cl > 0.001f || ct > 0.001f || cr > 0.001f || cb > 0.001f) {
+                                        clipRect(
+                                            left = size.width * cl,
+                                            top = size.height * ct,
+                                            right = size.width * (1f - cr),
+                                            bottom = size.height * (1f - cb)
+                                        ) {
+                                            this@drawWithContent.drawContent()
+                                        }
+                                    } else {
+                                        drawContent()
+                                    }
                                 }
                         )
 
@@ -1289,11 +1380,34 @@ fun PreviewPanel(
                                 .zIndex(if (activeSlot == 1) 2f else 1f)
                                 .alpha(if (activeSlot == 1) 1f else 0f)
                                 .graphicsLayer {
-                                    val z = slot1Clip?.zoom ?: 1f
-                                    scaleX = s1BaseX * z
-                                    scaleY = s1BaseY * z
-                                    translationX = (slot1Clip?.panX ?: 0f) * frameWidthPx
-                                    translationY = (slot1Clip?.panY ?: 0f) * frameHeightPx
+                                    val c = slot1Clip
+                                    val z = c?.zoom ?: 1f
+                                    val fx = if (c?.flipH == true) -1f else 1f
+                                    val fy = if (c?.flipV == true) -1f else 1f
+                                    scaleX = s1BaseX * z * fx
+                                    scaleY = s1BaseY * z * fy
+                                    rotationZ = c?.rotationDeg ?: 0f
+                                    translationX = (c?.panX ?: 0f) * frameWidthPx
+                                    translationY = (c?.panY ?: 0f) * frameHeightPx
+                                }
+                                .drawWithContent {
+                                    val c = slot1Clip
+                                    val cl = (c?.cropLeft ?: 0f).coerceIn(0f, 0.45f)
+                                    val ct = (c?.cropTop ?: 0f).coerceIn(0f, 0.45f)
+                                    val cr = (c?.cropRight ?: 0f).coerceIn(0f, 0.45f)
+                                    val cb = (c?.cropBottom ?: 0f).coerceIn(0f, 0.45f)
+                                    if (cl > 0.001f || ct > 0.001f || cr > 0.001f || cb > 0.001f) {
+                                        clipRect(
+                                            left = size.width * cl,
+                                            top = size.height * ct,
+                                            right = size.width * (1f - cr),
+                                            bottom = size.height * (1f - cb)
+                                        ) {
+                                            this@drawWithContent.drawContent()
+                                        }
+                                    } else {
+                                        drawContent()
+                                    }
                                 }
                         )
                     } else {

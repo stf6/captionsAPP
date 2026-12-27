@@ -6,6 +6,8 @@ import com.captionsapp.studio.model.BodyVfxType
 import com.captionsapp.studio.model.DepthMaskConfig
 import com.captionsapp.studio.model.COLOR_PINK_ARGB
 import com.captionsapp.studio.model.COLOR_WHITE_ARGB
+import com.captionsapp.studio.model.CanvasBackgroundConfig
+import com.captionsapp.studio.model.CanvasBackgroundType
 import com.captionsapp.studio.model.CaptionStyle
 import com.captionsapp.studio.model.FocusMode
 import com.captionsapp.studio.model.FocusPointConfig
@@ -179,6 +181,12 @@ object PresetStore {
             put("ambientPreset", p.ambientPreset.name)
             put("ambientVolume", p.ambientVolume.toDouble())
             put("ambientFadeEdges", p.ambientFadeEdges)
+            put("canvasBackground", JSONObject().apply {
+                put("type", p.canvasBackground.type.name)
+                put("colorArgb", p.canvasBackground.colorArgb)
+                put("gradientEndArgb", p.canvasBackground.gradientEndArgb)
+                put("blurStrength", p.canvasBackground.blurStrength.toDouble())
+            })
             put("watermarks", JSONArray().apply {
                 p.watermarks.forEach { wm ->
                     put(JSONObject().apply {
@@ -290,6 +298,14 @@ object PresetStore {
             ambientPreset = safeAmbient,
             ambientVolume = obj.optDouble("ambientVolume", 45.0).toFloat().coerceIn(5f, 100f),
             ambientFadeEdges = obj.optBoolean("ambientFadeEdges", true),
+            canvasBackground = obj.optJSONObject("canvasBackground")?.let { cb ->
+                CanvasBackgroundConfig(
+                    type = safeEnum(cb.optString("type"), CanvasBackgroundType.BLACK),
+                    colorArgb = cb.optInt("colorArgb", 0xFF14111C.toInt()),
+                    gradientEndArgb = cb.optInt("gradientEndArgb", 0xFF2B133A.toInt()),
+                    blurStrength = cb.optDouble("blurStrength", 65.0).toFloat().coerceIn(10f, 100f)
+                )
+            } ?: CanvasBackgroundConfig(),
             watermarks = buildList {
                 val arr = obj.optJSONArray("watermarks")
                 if (arr != null) {

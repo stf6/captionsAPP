@@ -12,8 +12,8 @@ android {
         applicationId = "com.captionsapp.studio"
         minSdk = 26
         targetSdk = 35
-        versionCode = 20
-        versionName = "0.9.0-rotate-picker-portrait"
+        versionCode = 21
+        versionName = "0.9.5-longvid-nle-tools"
 
         ndk {
             abiFilters += listOf("arm64-v8a")

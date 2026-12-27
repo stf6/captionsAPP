@@ -5,7 +5,6 @@ import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Color
-import android.graphics.Matrix
 import android.graphics.PorterDuff
 import android.net.Uri
 import android.os.Build
@@ -21,7 +20,9 @@ import androidx.media3.common.util.Size
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.effect.BitmapOverlay
 import androidx.media3.effect.FrameDropEffect
-import androidx.media3.effect.MatrixTransformation
+import androidx.media3.common.audio.AudioProcessor
+import androidx.media3.common.audio.SonicAudioProcessor
+import androidx.media3.effect.SpeedChangeEffect
 import androidx.media3.effect.OverlayEffect
 import androidx.media3.effect.TextureOverlay
 import androidx.media3.transformer.Composition
@@ -57,6 +58,7 @@ import java.util.Date
 import java.util.Locale
 import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
+import kotlin.math.abs
 import kotlin.math.max
 import kotlin.math.min
 
@@ -67,31 +69,6 @@ object VideoExporter {
         val savedDisplayPath: String,
         val durationMs: Long
     )
-
-    private class ClipFramingEffect(
-        private val outW: Int,
-        private val outH: Int,
-        private val zoom: Float,
-        private val panX: Float,
-        private val panY: Float
-    ) : MatrixTransformation {
-        private var matrix = Matrix()
-
-        override fun configure(inputWidth: Int, inputHeight: Int): Size {
-            val (baseScaleX, baseScaleY) = computeCoverBaseScales(
-                clipWidth = inputWidth,
-                clipHeight = inputHeight,
-                targetAspectRatio = outW.toFloat() / outH.toFloat()
-            )
-            matrix = Matrix().apply {
-                postScale(baseScaleX * zoom, baseScaleY * zoom)
-                postTranslate(panX * 2f, -panY * 2f)
-            }
-            return Size(outW, outH)
-        }
-
-        override fun getMatrix(presentationTimeUs: Long): Matrix = matrix
-    }
 
     suspend fun normalizeClipSlice(
         context: Context,
@@ -242,7 +219,8 @@ object VideoExporter {
         val tempFile = File(tempDir, "captionsapp_${System.currentTimeMillis()}.mp4")
         if (tempFile.exists()) tempFile.delete()
 
-        val needsDynamicRedrawPerFrame =
+        val hasCaptionContent = plan.isVoiceSynced || plan.segments.isNotEmpty()
+        val hasAnimatedText = hasCaptionContent && (
             plan.isVoiceSynced ||
                 state.style.popAnim ||
                 state.style.animationType != TextAnimationType.NONE ||
@@ -252,7 +230,10 @@ object VideoExporter {
                 state.style.designStyle == TextDesignStyle.LOVE_HEARTS ||
                 state.style.designStyle == TextDesignStyle.RAINBOW_NEON ||
                 state.style.designStyle == TextDesignStyle.GLITCH_CYBER ||
-                state.style.designStyle == TextDesignStyle.FIRE_EMBERS ||
+                state.style.designStyle == TextDesignStyle.FIRE_EMBERS
+            )
+        val needsDynamicRedrawPerFrame =
+            hasAnimatedText ||
                 (state.focus.enabled && state.focus.pulse) ||
                 state.transitionType != TransitionType.NONE
 
@@ -269,9 +250,22 @@ object VideoExporter {
                 val timeMs = (presentationTimeUs / 1000L).coerceAtLeast(0L)
                 val active = findEntryAt(plan, timeMs)
                 val entryIdx = active?.entry?.entryIndex ?: -1
-                val bucket = if (needsDynamicRedrawPerFrame) timeMs / 16L else entryIdx.toLong()
+                val voiceSegPreview = if (plan.isVoiceSynced) findVoiceSegmentAt(plan.voiceSegments, timeMs) else null
+                val hasVisibleOverlayNow = (active != null && active.entry.words.isNotEmpty()) ||
+                    voiceSegPreview != null ||
+                    state.focus.enabled ||
+                    state.style.dimBackground ||
+                    (state.transitionType != TransitionType.NONE && active != null && active.localTimeMs <= state.transitionDurationMs + 20L)
+                val bucket = when {
+                    !hasVisibleOverlayNow -> -999L
+                    needsDynamicRedrawPerFrame -> timeMs / 16L
+                    else -> entryIdx.toLong()
+                }
 
                 if (entryIdx == lastRenderedEntryIdx && bucket == lastRenderedBucket && lastRenderedEntryIdx != -2) {
+                    return buffers[bufIdx]
+                }
+                if (!hasVisibleOverlayNow && lastRenderedBucket == -999L) {
                     return buffers[bufIdx]
                 }
 
@@ -315,7 +309,7 @@ object VideoExporter {
         val editedItems = plan.entries.map { entry ->
             val clipping = MediaItem.ClippingConfiguration.Builder()
                 .setStartPositionMs(entry.playbackStartMs)
-                .setEndPositionMs(entry.playbackStartMs + entry.durationMs)
+                .setEndPositionMs(entry.playbackStartMs + entry.sourceDurationMs)
                 .build()
 
             val mediaItem = MediaItem.Builder()
@@ -323,18 +317,45 @@ object VideoExporter {
                 .setClippingConfiguration(clipping)
                 .build()
 
-            val frameNormalizer = FrameDropEffect.createDefaultFrameDropEffect(30f)
-            val framingEffect = ClipFramingEffect(
-                outW = outW,
-                outH = outH,
-                zoom = entry.clip.zoom,
-                panX = entry.clip.panX,
-                panY = entry.clip.panY
-            )
-            val perItemEffects = Effects(emptyList(), listOf<Effect>(frameNormalizer, framingEffect))
+            val spd = entry.clip.speed.coerceIn(0.25f, 8f)
+            val hasSpeedChange = abs(spd - 1f) > 0.01f
+            val clipVol = entry.clip.volume.coerceIn(0f, 2f)
+            val effectiveKeepAudio = keepAudio && clipVol > 0.01f
+
+            val videoEffects = buildList<Effect> {
+                if (hasSpeedChange) {
+                    add(SpeedChangeEffect(spd))
+                }
+                add(FrameDropEffect.createDefaultFrameDropEffect(30f))
+                add(
+                    ClipTransformGlEffect(
+                        outW = outW,
+                        outH = outH,
+                        clip = entry.clip,
+                        background = state.canvasBackground
+                    )
+                )
+            }
+
+            val audioProcessors = buildList<AudioProcessor> {
+                if (effectiveKeepAudio && hasSpeedChange) {
+                    add(SonicAudioProcessor().apply { setSpeed(spd) })
+                }
+                if (effectiveKeepAudio && abs(clipVol - 1f) > 0.02f) {
+                    add(
+                        AudioGainFadeProcessor(
+                            volumeLinear = clipVol,
+                            fadeEdges = false,
+                            totalDurationMs = entry.durationMs
+                        )
+                    )
+                }
+            }
+
+            val perItemEffects = Effects(audioProcessors, videoEffects)
 
             EditedMediaItem.Builder(mediaItem)
-                .setRemoveAudio(!keepAudio)
+                .setRemoveAudio(!effectiveKeepAudio)
                 .setEffects(perItemEffects)
                 .build()
         }

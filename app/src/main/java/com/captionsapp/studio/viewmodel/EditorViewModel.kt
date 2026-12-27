@@ -23,6 +23,8 @@ import com.captionsapp.studio.model.AmbientPreset
 import com.captionsapp.studio.ui.theme.AppAccentState
 import com.captionsapp.studio.model.BodyVfxType
 import com.captionsapp.studio.model.AspectRatioOption
+import com.captionsapp.studio.model.CanvasBackgroundConfig
+import com.captionsapp.studio.model.CanvasBackgroundType
 import com.captionsapp.studio.model.CaptionStyle
 import com.captionsapp.studio.model.DepthMaskConfig
 import com.captionsapp.studio.model.FocusPointConfig
@@ -53,6 +55,7 @@ import com.captionsapp.studio.model.VideoClip
 import com.captionsapp.studio.model.buildTimeline
 import com.captionsapp.studio.model.computeCoverBaseScales
 import com.captionsapp.studio.model.effectiveTrim
+import com.captionsapp.studio.model.findEntryAt
 import com.captionsapp.studio.model.hasMatchingNormalizedSlice
 import com.captionsapp.studio.model.isEligibleForAutoSlice
 import com.captionsapp.studio.model.parseCaptions
@@ -116,7 +119,8 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
         val watermarks: List<WatermarkItem>,
         val transitionType: TransitionType,
         val transitionDurationMs: Long,
-        val aspectRatio: AspectRatioOption
+        val aspectRatio: AspectRatioOption,
+        val canvasBackground: CanvasBackgroundConfig
     )
 
     private val undoStack = ArrayDeque<UndoSnapshot>()
@@ -144,7 +148,8 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
         watermarks = st.watermarks,
         transitionType = st.transitionType,
         transitionDurationMs = st.transitionDurationMs,
-        aspectRatio = st.aspectRatio
+        aspectRatio = st.aspectRatio,
+        canvasBackground = st.canvasBackground
     )
 
     private var exportJob: Job? = null
@@ -211,6 +216,7 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
                 transitionType = prev.transitionType,
                 transitionDurationMs = prev.transitionDurationMs,
                 aspectRatio = prev.aspectRatio,
+                canvasBackground = prev.canvasBackground,
                 activePresetId = null
             )
         }
@@ -242,6 +248,7 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
                 transitionType = next.transitionType,
                 transitionDurationMs = next.transitionDurationMs,
                 aspectRatio = next.aspectRatio,
+                canvasBackground = next.canvasBackground,
                 activePresetId = null
             )
         }
@@ -278,7 +285,8 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
             ambientPreset = safeAmbientPreset,
             ambientVolume = st.ambient.volume,
             ambientFadeEdges = st.ambient.fadeEdges,
-            watermarks = st.watermarks
+            watermarks = st.watermarks,
+            canvasBackground = st.canvasBackground
         )
     }
 
@@ -331,6 +339,7 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
                         transitionType = snap.transitionType,
                         transitionDurationMs = snap.transitionDurationMs,
                         watermarks = snap.watermarks,
+                        canvasBackground = snap.canvasBackground,
                         ambient = base.ambient.copy(
                             preset = snap.ambientPreset,
                             volume = snap.ambientVolume,
@@ -738,6 +747,7 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
                 transitionType = preset.transitionType,
                 transitionDurationMs = preset.transitionDurationMs,
                 watermarks = if (preset.watermarks.isNotEmpty()) preset.watermarks else st.watermarks,
+                canvasBackground = preset.canvasBackground,
                 ambient = st.ambient.copy(
                     preset = preset.ambientPreset,
                     volume = preset.ambientVolume,
@@ -874,14 +884,29 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
             }
 
             _uiState.update { st ->
+                val importedLongSingle = st.clips.isEmpty() && newClips.any { it.durationMs >= 30_000L }
+                val disableAutoTrim = importedLongSingle && st.globalTrimEnabled
+                val finalNewClips = if (disableAutoTrim) {
+                    newClips.map { c ->
+                        c.copy(
+                            trimStartMs = 0L,
+                            trimDurationMs = c.durationMs,
+                            introChecked = true
+                        )
+                    }
+                } else {
+                    newClips
+                }
                 st.copy(
-                    clips = st.clips + newClips,
+                    clips = st.clips + finalNewClips,
+                    globalTrimEnabled = if (disableAutoTrim) false else st.globalTrimEnabled,
+                    loopClipsToCaptions = if (disableAutoTrim) false else st.loopClipsToCaptions,
                     isImporting = false,
                     importStatus = "",
-                    statusMessage = if (failedCount > 0) {
-                        "Imported ${newClips.size} clips ($failedCount unsupported)"
-                    } else {
-                        "Imported ${newClips.size} clip${if (newClips.size == 1) "" else "s"}"
+                    statusMessage = when {
+                        disableAutoTrim -> "Imported long video — switched to Full-Length mode"
+                        failedCount > 0 -> "Imported ${finalNewClips.size} clips ($failedCount unsupported)"
+                        else -> "Imported ${finalNewClips.size} clip${if (finalNewClips.size == 1) "" else "s"}"
                     }
                 )
             }
@@ -1257,7 +1282,7 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
                 notes.add("Multiple video/cover tracks ($videoTrackCount)")
             }
 
-            if (videoTrackIdx >= 0) {
+            if (videoTrackIdx >= 0 && containerDurMs <= 120_000L) {
                 extractor.selectTrack(videoTrackIdx)
 
                 val openingPts = mutableListOf<Long>()
@@ -1356,7 +1381,11 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
             val finalDefaultDur = if (st.globalTrimEnabled) min(st.globalTrimMs, usableDur) else usableDur
             val resolvedStartMs = if (st.globalTrimEnabled) info.safeStartMs else 0L
 
-            val sampleUs = max(resolvedStartMs * 1000L, min(300_000L, usableDur * 250L))
+            val sampleUs = if (usableDur > 60_000L) {
+                min(1_000_000L, usableDur * 250L)
+            } else {
+                max(resolvedStartMs * 1000L, min(300_000L, usableDur * 250L))
+            }
             val rawThumb = retriever.getFrameAtTime(sampleUs, MediaMetadataRetriever.OPTION_CLOSEST_SYNC)
                 ?: retriever.getFrameAtTime(0L)
             val thumb = rawThumb?.let { scaleDownThumb(it, 144) }
@@ -2495,6 +2524,203 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
         _uiState.update { st ->
             st.copy(
                 watermarks = st.watermarks.map { if (it.id == id) transform(it) else it },
+                activePresetId = null
+            )
+        }
+    }
+
+
+    // --- Core NLE Tools: Split at Playhead, Speed, Crop, Rotate/Flip, Clip Volume & Canvas Background ---
+
+    fun splitClipAtGlobalTime(globalTimeMs: Long) {
+        val st = _uiState.value
+        val plan = buildTimeline(st)
+        if (plan.entries.isEmpty()) return
+        val pos = findEntryAt(plan, globalTimeMs) ?: return
+        val entry = pos.entry
+        val localTimelineMs = pos.localTimeMs
+
+        if (localTimelineMs < 180L || (entry.durationMs - localTimelineMs) < 180L) {
+            _uiState.update { it.copy(statusMessage = "Move playhead slightly inside the clip to split") }
+            return
+        }
+
+        val clipIdx = entry.clipIndex
+        if (clipIdx !in st.clips.indices) return
+        val clip = st.clips[clipIdx]
+        val trim = effectiveTrim(clip, st.globalTrimEnabled, st.globalTrimMs)
+        val spd = clip.speed.coerceIn(0.25f, 8f)
+        val splitSourceDelta = (localTimelineMs * spd).toLong().coerceIn(150L, max(150L, trim.trimDurationMs - 150L))
+        val rightSourceDur = max(150L, trim.trimDurationMs - splitSourceDelta)
+
+        val leftClip = clip.copy(
+            trimStartMs = trim.trimStartMs,
+            trimDurationMs = splitSourceDelta,
+            customDurationMs = splitSourceDelta,
+            normalizedSliceUri = null,
+            normalizedSliceStartMs = -1L,
+            normalizedSliceDurationMs = -1L
+        )
+        val rightClip = clip.copy(
+            id = UUID.randomUUID().toString(),
+            displayName = "${clip.baseName} (Part)",
+            trimStartMs = trim.trimStartMs + splitSourceDelta,
+            trimDurationMs = rightSourceDur,
+            customDurationMs = rightSourceDur,
+            normalizedSliceUri = null,
+            normalizedSliceStartMs = -1L,
+            normalizedSliceDurationMs = -1L
+        )
+
+        val updated = st.clips.toMutableList().apply {
+            this[clipIdx] = leftClip
+            add(clipIdx + 1, rightClip)
+        }
+        _uiState.update {
+            it.copy(
+                clips = updated,
+                statusMessage = "Split clip at ${"%.1f".format(globalTimeMs / 1000f)}s"
+            )
+        }
+        scheduleBackgroundOptimizer(debounceMs = 500L)
+    }
+
+    fun setClipSpeed(clipId: String, speed: Float) {
+        val clamped = speed.coerceIn(0.25f, 8.0f)
+        _uiState.update { st ->
+            st.copy(
+                clips = st.clips.map { c ->
+                    if (c.id == clipId) {
+                        c.copy(
+                            speed = clamped,
+                            normalizedSliceUri = if (kotlin.math.abs(clamped - 1f) > 0.01f) null else c.normalizedSliceUri
+                        )
+                    } else c
+                }
+            )
+        }
+    }
+
+    fun setClipRotation(clipId: String, rotationDeg: Float) {
+        val norm = ((rotationDeg + 180f) % 360f + 360f) % 360f - 180f
+        _uiState.update { st ->
+            st.copy(clips = st.clips.map { if (it.id == clipId) it.copy(rotationDeg = norm) else it })
+        }
+    }
+
+    fun rotateClip90(clipId: String) {
+        _uiState.update { st ->
+            st.copy(
+                clips = st.clips.map { c ->
+                    if (c.id == clipId) {
+                        val snapped = (kotlin.math.round(c.rotationDeg / 90f) * 90f + 90f)
+                        val norm = ((snapped + 180f) % 360f + 360f) % 360f - 180f
+                        c.copy(rotationDeg = if (norm == -180f) 180f else norm)
+                    } else c
+                }
+            )
+        }
+    }
+
+    fun toggleClipFlipH(clipId: String) {
+        _uiState.update { st ->
+            st.copy(clips = st.clips.map { if (it.id == clipId) it.copy(flipH = !it.flipH) else it })
+        }
+    }
+
+    fun toggleClipFlipV(clipId: String) {
+        _uiState.update { st ->
+            st.copy(clips = st.clips.map { if (it.id == clipId) it.copy(flipV = !it.flipV) else it })
+        }
+    }
+
+    fun setClipCrop(clipId: String, left: Float, top: Float, right: Float, bottom: Float) {
+        val l = left.coerceIn(0f, 0.45f)
+        val r = right.coerceIn(0f, 0.45f)
+        val t = top.coerceIn(0f, 0.45f)
+        val b = bottom.coerceIn(0f, 0.45f)
+        _uiState.update { st ->
+            st.copy(
+                clips = st.clips.map { c ->
+                    if (c.id == clipId) c.copy(cropLeft = l, cropTop = t, cropRight = r, cropBottom = b) else c
+                }
+            )
+        }
+    }
+
+    fun applyClipCropPreset(clipId: String, targetAspectRatio: Float?) {
+        _uiState.update { st ->
+            st.copy(
+                clips = st.clips.map { c ->
+                    if (c.id != clipId) return@map c
+                    if (targetAspectRatio == null || c.width <= 0 || c.height <= 0) {
+                        c.copy(cropLeft = 0f, cropTop = 0f, cropRight = 0f, cropBottom = 0f)
+                    } else {
+                        val srcAspect = c.width.toFloat() / c.height.toFloat()
+                        if (srcAspect > targetAspectRatio) {
+                            val keepW = (targetAspectRatio / srcAspect).coerceIn(0.15f, 1f)
+                            val trimSide = ((1f - keepW) / 2f).coerceIn(0f, 0.45f)
+                            c.copy(cropLeft = trimSide, cropRight = trimSide, cropTop = 0f, cropBottom = 0f)
+                        } else {
+                            val keepH = (srcAspect / targetAspectRatio).coerceIn(0.15f, 1f)
+                            val trimVert = ((1f - keepH) / 2f).coerceIn(0f, 0.45f)
+                            c.copy(cropLeft = 0f, cropRight = 0f, cropTop = trimVert, cropBottom = trimVert)
+                        }
+                    }
+                }
+            )
+        }
+    }
+
+    fun setClipVolume(clipId: String, volume: Float) {
+        val v = volume.coerceIn(0f, 2f)
+        _uiState.update { st ->
+            st.copy(clips = st.clips.map { if (it.id == clipId) it.copy(volume = v) else it })
+        }
+    }
+
+    fun resetClipTransforms(clipId: String) {
+        _uiState.update { st ->
+            st.copy(
+                clips = st.clips.map { c ->
+                    if (c.id == clipId) {
+                        c.copy(
+                            zoom = 1f,
+                            panX = 0f,
+                            panY = 0f,
+                            speed = 1f,
+                            rotationDeg = 0f,
+                            flipH = false,
+                            flipV = false,
+                            cropLeft = 0f,
+                            cropTop = 0f,
+                            cropRight = 0f,
+                            cropBottom = 0f,
+                            volume = 1f
+                        )
+                    } else c
+                },
+                statusMessage = "Reset clip transforms & speed"
+            )
+        }
+    }
+
+    fun setCanvasBackgroundType(type: CanvasBackgroundType) {
+        _uiState.update { it.copy(canvasBackground = it.canvasBackground.copy(type = type), activePresetId = null) }
+    }
+
+    fun setCanvasBackgroundColor(argb: Int) {
+        _uiState.update { it.copy(canvasBackground = it.canvasBackground.copy(colorArgb = argb), activePresetId = null) }
+    }
+
+    fun setCanvasBackgroundGradientEnd(argb: Int) {
+        _uiState.update { it.copy(canvasBackground = it.canvasBackground.copy(gradientEndArgb = argb), activePresetId = null) }
+    }
+
+    fun setCanvasBackgroundBlur(strength: Float) {
+        _uiState.update {
+            it.copy(
+                canvasBackground = it.canvasBackground.copy(blurStrength = strength.coerceIn(10f, 100f)),
                 activePresetId = null
             )
         }

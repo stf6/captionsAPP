@@ -23,6 +23,8 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
@@ -32,6 +34,9 @@ import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.ArrowDownward
 import androidx.compose.material.icons.filled.ArrowUpward
 import androidx.compose.material.icons.filled.Build
+import androidx.compose.material.icons.filled.Flip
+import androidx.compose.material.icons.filled.RotateRight
+import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.DragHandle
@@ -93,6 +98,7 @@ import com.captionsapp.studio.ui.theme.TextMuted
 import com.captionsapp.studio.ui.theme.TextPrimary
 import com.captionsapp.studio.viewmodel.EditorViewModel
 import kotlin.math.abs
+import kotlin.math.abs
 import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.roundToLong
@@ -115,6 +121,7 @@ fun ClipsPanel(
     var dragOffsetY by remember { mutableFloatStateOf(0f) }
     var moveDialogFromIdx by remember { mutableStateOf<Int?>(null) }
     var inspectClipId by remember { mutableStateOf<String?>(null) }
+    var editClipId by remember { mutableStateOf<String?>(null) }
     val latestClips by rememberUpdatedState(state.clips)
 
     Surface(
@@ -386,6 +393,7 @@ fun ClipsPanel(
                             globalTrimMs = state.globalTrimMs,
                             onJump = { viewModel.jumpToClipIndex(idx) },
                             onOpenMoveDialog = { moveDialogFromIdx = idx },
+                            onOpenEditDialog = { editClipId = clip.id },
                             onOpenInspectDialog = { inspectClipId = clip.id },
                             onMoveUp = { viewModel.moveClip(idx, -1) },
                             onMoveDown = { viewModel.moveClip(idx, 1) },
@@ -456,6 +464,23 @@ fun ClipsPanel(
             onDismiss = {
                 if (state.normalizingClipId == null) inspectClipId = null
             }
+        )
+    }
+
+    val editingClip = editClipId?.let { id -> state.clips.firstOrNull { it.id == id } }
+    if (editingClip != null) {
+        ClipEditStudioDialog(
+            clip = editingClip,
+            onSpeedChange = { viewModel.setClipSpeed(editingClip.id, it) },
+            onRotate90 = { viewModel.rotateClip90(editingClip.id) },
+            onRotationChange = { viewModel.setClipRotation(editingClip.id, it) },
+            onToggleFlipH = { viewModel.toggleClipFlipH(editingClip.id) },
+            onToggleFlipV = { viewModel.toggleClipFlipV(editingClip.id) },
+            onApplyCropPreset = { ratio -> viewModel.applyClipCropPreset(editingClip.id, ratio) },
+            onCropEdgesChange = { l, t, r, b -> viewModel.setClipCrop(editingClip.id, l, t, r, b) },
+            onVolumeChange = { viewModel.setClipVolume(editingClip.id, it) },
+            onResetAll = { viewModel.resetClipTransforms(editingClip.id) },
+            onDismiss = { editClipId = null }
         )
     }
 }
@@ -683,6 +708,7 @@ private fun ClipCardItem(
     globalTrimMs: Long,
     onJump: () -> Unit,
     onOpenMoveDialog: () -> Unit,
+    onOpenEditDialog: () -> Unit,
     onOpenInspectDialog: () -> Unit,
     onMoveUp: () -> Unit,
     onMoveDown: () -> Unit,
@@ -859,11 +885,44 @@ private fun ClipCardItem(
                                 )
                             }
                         }
+                        if (abs(clip.speed - 1f) > 0.02f) {
+                            Box(
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(4.dp))
+                                    .background(PinkAccent.copy(alpha = 0.22f))
+                                    .padding(horizontal = 5.dp, vertical = 2.dp)
+                            ) {
+                                Text(
+                                    text = "${"%.2g".format(clip.speed)}× spd",
+                                    color = PinkAccent,
+                                    fontSize = 9.sp,
+                                    fontWeight = FontWeight.Bold
+                                )
+                            }
+                        }
+                        if (abs(clip.rotationDeg) > 0.5f || clip.flipH || clip.flipV ||
+                            clip.cropLeft > 0.01f || clip.cropTop > 0.01f || clip.cropRight > 0.01f || clip.cropBottom > 0.01f
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(4.dp))
+                                    .background(Color(0xFF47E8FF).copy(alpha = 0.16f))
+                                    .padding(horizontal = 5.dp, vertical = 2.dp)
+                            ) {
+                                Text(
+                                    text = "Edited",
+                                    color = Color(0xFF8FF3FF),
+                                    fontSize = 9.sp,
+                                    fontWeight = FontWeight.Bold
+                                )
+                            }
+                        }
                     }
 
                     Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                         MiniIconAction(Icons.Default.ArrowUpward, enabled = index > 0, onClick = onMoveUp)
                         MiniIconAction(Icons.Default.ArrowDownward, enabled = index < totalClips - 1, onClick = onMoveDown)
+                        MiniIconAction(Icons.Default.Tune, tint = Color(0xFF8FF3FF), onClick = onOpenEditDialog)
                         MiniIconAction(Icons.Default.ContentCopy, tint = PinkAccent, onClick = onDup1)
                         SmallStepButton("+5", tint = PinkAccent, onClick = onDup5)
                         MiniIconAction(
@@ -1116,4 +1175,218 @@ fun CompactGhostButton(
     ) {
         Text(text, fontSize = 11.sp, fontWeight = FontWeight.Medium)
     }
+}
+
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun ClipEditStudioDialog(
+    clip: VideoClip,
+    onSpeedChange: (Float) -> Unit,
+    onRotate90: () -> Unit,
+    onRotationChange: (Float) -> Unit,
+    onToggleFlipH: () -> Unit,
+    onToggleFlipV: () -> Unit,
+    onApplyCropPreset: (Float?) -> Unit,
+    onCropEdgesChange: (Float, Float, Float, Float) -> Unit,
+    onVolumeChange: (Float) -> Unit,
+    onResetAll: () -> Unit,
+    onDismiss: () -> Unit
+) {
+    val speedPresets = listOf(0.25f, 0.5f, 0.75f, 1f, 1.25f, 1.5f, 2f, 4f)
+    val cropPresets = listOf(
+        "Original" to null,
+        "1:1" to 1f,
+        "9:16" to (9f / 16f),
+        "16:9" to (16f / 9f),
+        "4:5" to (4f / 5f)
+    )
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = PanelDark,
+        title = {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = "Edit Clip",
+                    color = TextPrimary,
+                    fontSize = 16.sp,
+                    fontWeight = FontWeight.Bold
+                )
+                TextButton(onClick = onResetAll) {
+                    Text("Reset All", color = PinkAccent, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                }
+            }
+        },
+        text = {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Text(
+                    text = clip.displayName,
+                    color = TextMuted,
+                    fontSize = 11.sp,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+
+                // Speed Section
+                Text("Speed (${"%.2f".format(clip.speed)}×)", color = TextPrimary, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(5.dp),
+                    verticalArrangement = Arrangement.spacedBy(5.dp)
+                ) {
+                    speedPresets.forEach { spd ->
+                        val active = abs(clip.speed - spd) < 0.03f
+                        Box(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(7.dp))
+                                .background(if (active) PinkAccent.copy(alpha = 0.22f) else BgDark)
+                                .border(1.dp, if (active) PinkAccent else BorderDark, RoundedCornerShape(7.dp))
+                                .clickable { onSpeedChange(spd) }
+                                .padding(horizontal = 8.dp, vertical = 4.dp)
+                        ) {
+                            Text(
+                                text = "${"%.2g".format(spd)}×",
+                                color = if (active) PinkAccent else TextPrimary,
+                                fontSize = 11.sp,
+                                fontWeight = if (active) FontWeight.Bold else FontWeight.Medium
+                            )
+                        }
+                    }
+                }
+                Slider(
+                    value = clip.speed,
+                    onValueChange = onSpeedChange,
+                    valueRange = 0.25f..8.0f,
+                    colors = SliderDefaults.colors(thumbColor = PinkAccent, activeTrackColor = PinkAccent)
+                )
+
+                // Rotate & Flip Section
+                Text("Rotate & Flip (${clip.rotationDeg.roundToInt()}°)", color = TextPrimary, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .weight(1f)
+                            .clip(RoundedCornerShape(8.dp))
+                            .background(BgDark)
+                            .border(1.dp, BorderDark, RoundedCornerShape(8.dp))
+                            .clickable { onRotate90() }
+                            .padding(vertical = 7.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text("Rotate 90°", color = TextPrimary, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
+                    }
+                    Box(
+                        modifier = Modifier
+                            .weight(1f)
+                            .clip(RoundedCornerShape(8.dp))
+                            .background(if (clip.flipH) PinkAccent.copy(alpha = 0.22f) else BgDark)
+                            .border(1.dp, if (clip.flipH) PinkAccent else BorderDark, RoundedCornerShape(8.dp))
+                            .clickable { onToggleFlipH() }
+                            .padding(vertical = 7.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text("Flip H", color = if (clip.flipH) PinkAccent else TextPrimary, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
+                    }
+                    Box(
+                        modifier = Modifier
+                            .weight(1f)
+                            .clip(RoundedCornerShape(8.dp))
+                            .background(if (clip.flipV) PinkAccent.copy(alpha = 0.22f) else BgDark)
+                            .border(1.dp, if (clip.flipV) PinkAccent else BorderDark, RoundedCornerShape(8.dp))
+                            .clickable { onToggleFlipV() }
+                            .padding(vertical = 7.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text("Flip V", color = if (clip.flipV) PinkAccent else TextPrimary, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
+                    }
+                }
+                Slider(
+                    value = clip.rotationDeg,
+                    onValueChange = onRotationChange,
+                    valueRange = -180f..180f,
+                    colors = SliderDefaults.colors(thumbColor = PinkAccent, activeTrackColor = PinkAccent)
+                )
+
+                // Crop Presets & Edges
+                Text("Crop Frame", color = TextPrimary, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(5.dp),
+                    verticalArrangement = Arrangement.spacedBy(5.dp)
+                ) {
+                    cropPresets.forEach { (label, ratio) ->
+                        Box(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(7.dp))
+                                .background(BgDark)
+                                .border(1.dp, BorderDark, RoundedCornerShape(7.dp))
+                                .clickable { onApplyCropPreset(ratio) }
+                                .padding(horizontal = 9.dp, vertical = 4.dp)
+                        ) {
+                            Text(label, color = TextPrimary, fontSize = 11.sp, fontWeight = FontWeight.Medium)
+                        }
+                    }
+                }
+                Text("Left ${(clip.cropLeft * 100).roundToInt()}%  •  Right ${(clip.cropRight * 100).roundToInt()}%", color = TextMuted, fontSize = 10.sp)
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Slider(
+                        value = clip.cropLeft,
+                        onValueChange = { onCropEdgesChange(it, clip.cropTop, clip.cropRight, clip.cropBottom) },
+                        valueRange = 0f..0.45f,
+                        colors = SliderDefaults.colors(thumbColor = PinkAccent, activeTrackColor = PinkAccent),
+                        modifier = Modifier.weight(1f)
+                    )
+                    Slider(
+                        value = clip.cropRight,
+                        onValueChange = { onCropEdgesChange(clip.cropLeft, clip.cropTop, it, clip.cropBottom) },
+                        valueRange = 0f..0.45f,
+                        colors = SliderDefaults.colors(thumbColor = PinkAccent, activeTrackColor = PinkAccent),
+                        modifier = Modifier.weight(1f)
+                    )
+                }
+                Text("Top ${(clip.cropTop * 100).roundToInt()}%  •  Bottom ${(clip.cropBottom * 100).roundToInt()}%", color = TextMuted, fontSize = 10.sp)
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Slider(
+                        value = clip.cropTop,
+                        onValueChange = { onCropEdgesChange(clip.cropLeft, it, clip.cropRight, clip.cropBottom) },
+                        valueRange = 0f..0.45f,
+                        colors = SliderDefaults.colors(thumbColor = PinkAccent, activeTrackColor = PinkAccent),
+                        modifier = Modifier.weight(1f)
+                    )
+                    Slider(
+                        value = clip.cropBottom,
+                        onValueChange = { onCropEdgesChange(clip.cropLeft, clip.cropTop, clip.cropRight, it) },
+                        valueRange = 0f..0.45f,
+                        colors = SliderDefaults.colors(thumbColor = PinkAccent, activeTrackColor = PinkAccent),
+                        modifier = Modifier.weight(1f)
+                    )
+                }
+
+                // Clip Volume
+                Text("Clip Audio Volume (${(clip.volume * 100f).roundToInt()}%)", color = TextPrimary, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                Slider(
+                    value = clip.volume,
+                    onValueChange = onVolumeChange,
+                    valueRange = 0f..2.0f,
+                    colors = SliderDefaults.colors(thumbColor = PinkAccent, activeTrackColor = PinkAccent)
+                )
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = onDismiss) {
+                Text("Done", color = PinkAccent, fontWeight = FontWeight.Bold)
+            }
+        }
+    )
 }

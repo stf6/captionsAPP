@@ -10,6 +10,21 @@ const val COLOR_WHITE_ARGB: Int = 0xFFFFFFFF.toInt()
 const val COLOR_PINK_ARGB: Int = 0xFFF47AD4.toInt()
 const val MAX_AUTO_SLICE_DURATION_MS: Long = 8_000L
 
+
+enum class CanvasBackgroundType(val label: String, val glModeId: Int) {
+    BLACK("Black", 0),
+    BLUR("Blur Video", 1),
+    SOLID("Solid Color", 2),
+    GRADIENT("Gradient", 3)
+}
+
+data class CanvasBackgroundConfig(
+    val type: CanvasBackgroundType = CanvasBackgroundType.BLACK,
+    val colorArgb: Int = 0xFF14111C.toInt(),
+    val gradientEndArgb: Int = 0xFF2B133A.toInt(),
+    val blurStrength: Float = 65f
+)
+
 enum class AspectRatioOption(val label: String, val wRatio: Int, val hRatio: Int) {
     ORIGINAL("Original (1st Clip)", 9, 16),
     R9_16("9:16 Reels", 9, 16),
@@ -695,7 +710,8 @@ data class StylePreset(
     val ambientPreset: AmbientPreset = AmbientPreset.NONE,
     val ambientVolume: Float = 45f,
     val ambientFadeEdges: Boolean = true,
-    val watermarks: List<WatermarkItem> = emptyList()
+    val watermarks: List<WatermarkItem> = emptyList(),
+    val canvasBackground: CanvasBackgroundConfig = CanvasBackgroundConfig()
 )
 
 val BUILTIN_STYLE_PRESETS: List<StylePreset> = listOf(
@@ -1042,6 +1058,15 @@ data class VideoClip(
     val zoom: Float = 1f,
     val panX: Float = 0f,
     val panY: Float = 0f,
+    val speed: Float = 1f,
+    val rotationDeg: Float = 0f,
+    val flipH: Boolean = false,
+    val flipV: Boolean = false,
+    val cropLeft: Float = 0f,
+    val cropTop: Float = 0f,
+    val cropRight: Float = 0f,
+    val cropBottom: Float = 0f,
+    val volume: Float = 1f,
     val thumbnail: Bitmap? = null,
     val codecLabel: String = "",
     val diagnosticNote: String? = null,
@@ -1076,6 +1101,7 @@ fun hasMatchingNormalizedSlice(clip: VideoClip, state: EditorUiState): Boolean {
 }
 
 fun isEligibleForAutoSlice(clip: VideoClip, state: EditorUiState): Boolean {
+    if (kotlin.math.abs(clip.speed - 1f) > 0.01f) return false
     val trim = effectiveTrim(clip, state.globalTrimEnabled, state.globalTrimMs)
     return trim.trimDurationMs <= MAX_AUTO_SLICE_DURATION_MS
 }
@@ -1113,6 +1139,7 @@ data class TimelineEntry(
     val playbackUri: Uri,
     val playbackStartMs: Long,
     val isUsingNormalizedSlice: Boolean,
+    val sourceDurationMs: Long,
     val durationMs: Long,
     val startTimeMs: Long,
     val endTimeMs: Long,
@@ -1169,6 +1196,7 @@ data class EditorUiState(
     val autoOptimizeClips: Boolean = true,
     val backgroundOptimizeStatus: String = "",
     val aspectRatio: AspectRatioOption = AspectRatioOption.R9_16,
+    val canvasBackground: CanvasBackgroundConfig = CanvasBackgroundConfig(),
     val transitionType: TransitionType = TransitionType.NONE,
     val transitionDurationMs: Long = 180L,
     val captionText: String = "Stop scrolling if *you* want clean *aesthetic* captions for *your* videos",
@@ -1448,14 +1476,18 @@ fun buildTimeline(state: EditorUiState): TimelinePlan {
             val clipIndex = i % state.clips.size
             val clip = state.clips[clipIndex]
             val trim = effectiveTrim(clip, state.globalTrimEnabled, state.globalTrimMs)
-            val useSlice = hasMatchingNormalizedSlice(clip, trim.trimStartMs, trim.trimDurationMs, keepAudio)
+            val spd = clip.speed.coerceIn(0.25f, 8f)
+            val useSlice = kotlin.math.abs(spd - 1f) < 0.01f &&
+                hasMatchingNormalizedSlice(clip, trim.trimStartMs, trim.trimDurationMs, keepAudio)
             val resolvedUri = if (useSlice) clip.normalizedSliceUri!! else clip.uri
             val resolvedStart = if (useSlice) 0L else trim.trimStartMs
-            val dur = if (i >= state.clips.size && cursor + trim.trimDurationMs > voiceEndMs + 300L) {
-                max(250L, voiceEndMs - cursor)
+            val naturalTimelineDur = max(150L, (trim.trimDurationMs / spd).toLong())
+            val dur = if (i >= state.clips.size && cursor + naturalTimelineDur > voiceEndMs + 300L) {
+                max(150L, voiceEndMs - cursor)
             } else {
-                trim.trimDurationMs
+                naturalTimelineDur
             }
+            val srcDur = min(trim.trimDurationMs, max(150L, (dur * spd).toLong()))
 
             entries.add(
                 TimelineEntry(
@@ -1465,7 +1497,8 @@ fun buildTimeline(state: EditorUiState): TimelinePlan {
                     clipStartMs = trim.trimStartMs,
                     playbackUri = resolvedUri,
                     playbackStartMs = resolvedStart,
-                    isUsingNormalizedSlice = useSlice && dur == trim.trimDurationMs,
+                    isUsingNormalizedSlice = useSlice && srcDur == trim.trimDurationMs,
+                    sourceDurationMs = srcDur,
                     durationMs = dur,
                     startTimeMs = cursor,
                     endTimeMs = cursor + dur,
@@ -1490,9 +1523,13 @@ fun buildTimeline(state: EditorUiState): TimelinePlan {
         val clip = state.clips[clipIndex]
         val trim = effectiveTrim(clip, state.globalTrimEnabled, state.globalTrimMs)
         val seg = if (voiceActive) null else segments.getOrNull(i)
-        val useSlice = hasMatchingNormalizedSlice(clip, trim.trimStartMs, trim.trimDurationMs, keepAudio)
+        val spd = clip.speed.coerceIn(0.25f, 8f)
+        val useSlice = kotlin.math.abs(spd - 1f) < 0.01f &&
+            hasMatchingNormalizedSlice(clip, trim.trimStartMs, trim.trimDurationMs, keepAudio)
         val resolvedUri = if (useSlice) clip.normalizedSliceUri!! else clip.uri
         val resolvedStart = if (useSlice) 0L else trim.trimStartMs
+        val srcDur = trim.trimDurationMs
+        val timelineDur = max(150L, (srcDur / spd).toLong())
 
         entries.add(
             TimelineEntry(
@@ -1503,13 +1540,14 @@ fun buildTimeline(state: EditorUiState): TimelinePlan {
                 playbackUri = resolvedUri,
                 playbackStartMs = resolvedStart,
                 isUsingNormalizedSlice = useSlice,
-                durationMs = trim.trimDurationMs,
+                sourceDurationMs = srcDur,
+                durationMs = timelineDur,
                 startTimeMs = cursor,
-                endTimeMs = cursor + trim.trimDurationMs,
+                endTimeMs = cursor + timelineDur,
                 words = seg?.words ?: emptyList()
             )
         )
-        cursor += trim.trimDurationMs
+        cursor += timelineDur
     }
 
     return TimelinePlan(entries, cursor, words, segments, voiceSegments, voiceActive)

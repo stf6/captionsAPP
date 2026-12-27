@@ -303,6 +303,8 @@ fun EditorScreen(viewModel: EditorViewModel = viewModel()) {
                             externalOpenSectionRequest = tabletInspectorRequest,
                             externalSelectedWatermarkId = selectedWatermarkId,
                             onSelectedWatermarkChanged = { selectedWatermarkId = it },
+                            activeClipId = activeClipId,
+                            onSplitAtPlayhead = { viewModel.splitClipAtGlobalTime(playbackTimeMs) },
                             modifier = Modifier
                                 .width(342.dp)
                                 .fillMaxHeight()
@@ -328,6 +330,7 @@ fun EditorScreen(viewModel: EditorViewModel = viewModel()) {
                             tabletInspectorRequest = target to seq
                         },
                         onToggleClipAudio = { viewModel.setKeepClipAudio(!state.exportConfig.keepClipAudio) },
+                        onSplitAtPlayhead = { viewModel.splitClipAtGlobalTime(playbackTimeMs) },
                         compactHeight = false,
                         modifier = Modifier
                             .fillMaxWidth()
@@ -396,6 +399,7 @@ fun EditorScreen(viewModel: EditorViewModel = viewModel()) {
                             tabletInspectorRequest = target to seq
                         },
                         onToggleClipAudio = { viewModel.setKeepClipAudio(!state.exportConfig.keepClipAudio) },
+                        onSplitAtPlayhead = { viewModel.splitClipAtGlobalTime(playbackTimeMs) },
                         compactHeight = true,
                         modifier = Modifier
                             .fillMaxWidth()
@@ -431,6 +435,8 @@ fun EditorScreen(viewModel: EditorViewModel = viewModel()) {
                             externalOpenSectionRequest = tabletInspectorRequest,
                             externalSelectedWatermarkId = selectedWatermarkId,
                             onSelectedWatermarkChanged = { selectedWatermarkId = it },
+                            activeClipId = activeClipId,
+                            onSplitAtPlayhead = { viewModel.splitClipAtGlobalTime(playbackTimeMs) },
                             modifier = Modifier
                                 .weight(0.58f)
                                 .fillMaxHeight()
@@ -508,6 +514,7 @@ fun EditorScreen(viewModel: EditorViewModel = viewModel()) {
                                 }
                             },
                             onToggleClipAudio = { viewModel.setKeepClipAudio(!state.exportConfig.keepClipAudio) },
+                        onSplitAtPlayhead = { viewModel.splitClipAtGlobalTime(playbackTimeMs) },
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .weight(0.48f)
@@ -582,6 +589,7 @@ fun EditorScreen(viewModel: EditorViewModel = viewModel()) {
                                             TextDrawerSubTab.TEMPLATE -> InspectorSectionFilter.TEMPLATES_FX
                                             TextDrawerSubTab.STYLE -> InspectorSectionFilter.FONT_STYLE
                                         }
+                                        currentTool == FilmoraTool.CANVAS -> InspectorSectionFilter.CANVAS_CLIP
                                         currentTool == FilmoraTool.WATERMARK -> InspectorSectionFilter.WATERMARKS
                                         currentTool == FilmoraTool.DEPTH_FX -> InspectorSectionFilter.DEPTH_BODY_VFX
                                         currentTool == FilmoraTool.HYPNO -> InspectorSectionFilter.HYPNO_FOCUS
@@ -605,6 +613,8 @@ fun EditorScreen(viewModel: EditorViewModel = viewModel()) {
                                         showHeader = false,
                                         externalSelectedWatermarkId = selectedWatermarkId,
                                         onSelectedWatermarkChanged = { selectedWatermarkId = it },
+                            activeClipId = activeClipId,
+                            onSplitAtPlayhead = { viewModel.splitClipAtGlobalTime(playbackTimeMs) },
                                         modifier = Modifier
                                             .fillMaxWidth()
                                             .weight(1f)

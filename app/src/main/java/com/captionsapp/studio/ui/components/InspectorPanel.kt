@@ -30,6 +30,7 @@ import androidx.compose.material.icons.filled.AutoFixHigh
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Bookmarks
 import androidx.compose.material.icons.filled.BrandingWatermark
+import androidx.compose.material.icons.filled.CropRotate
 import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.CenterFocusStrong
@@ -83,6 +84,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.captionsapp.studio.model.AmbientPreset
 import com.captionsapp.studio.model.BodyVfxType
+import com.captionsapp.studio.model.CanvasBackgroundType
 import com.captionsapp.studio.model.COLOR_PINK_ARGB
 import com.captionsapp.studio.model.COLOR_WHITE_ARGB
 import com.captionsapp.studio.model.CaptionTimingMode
@@ -149,6 +151,7 @@ enum class InspectorSectionFilter {
     TEXT_SCRIPT,
     TEMPLATES_FX,
     WATERMARKS,
+    CANVAS_CLIP,
     FONT_STYLE,
     DEPTH_BODY_VFX,
     HYPNO_FOCUS,
@@ -174,13 +177,16 @@ fun InspectorPanel(
     showHeader: Boolean = true,
     externalOpenSectionRequest: Pair<String, Int>? = null,
     externalSelectedWatermarkId: String? = null,
-    onSelectedWatermarkChanged: (String?) -> Unit = {}
+    onSelectedWatermarkChanged: (String?) -> Unit = {},
+    activeClipId: String? = null,
+    onSplitAtPlayhead: () -> Unit = {}
 ) {
     var showSavePresetDialog by remember { mutableStateOf(false) }
     var selectedTemplateCategory by remember { mutableStateOf("All") }
     var expandedSectionId by remember { mutableStateOf<String?>(null) }
     var localSelectedWatermarkId by remember { mutableStateOf<String?>(null) }
     var wmColorPickerTargetId by remember { mutableStateOf<String?>(null) }
+    var bgColorPickerSlot by remember { mutableStateOf<Int?>(null) } // 1 = primary/solid, 2 = gradient end
     val selectedWatermarkId = externalSelectedWatermarkId ?: localSelectedWatermarkId
     fun selectWatermarkId(id: String?) {
         localSelectedWatermarkId = id
@@ -816,6 +822,258 @@ fun InspectorPanel(
                                 viewModel.updateWatermark(selectedWm.id) { it.copy(rotationDeg = v) }
                             }
                         )
+                    }
+                }
+                }
+
+
+                if (sectionFilter == InspectorSectionFilter.ALL || sectionFilter == InspectorSectionFilter.CANVAS_CLIP) {
+                val targetClip = state.clips.firstOrNull { it.id == activeClipId } ?: state.clips.firstOrNull()
+                val bg = state.canvasBackground
+                val canvasBadge = when {
+                    bg.type != CanvasBackgroundType.BLACK -> bg.type.label
+                    targetClip != null && kotlin.math.abs(targetClip.speed - 1f) > 0.02f -> "${"%.2g".format(targetClip.speed)}×"
+                    else -> null
+                }
+                CollapsibleSectionCard(
+                    title = "Canvas & Clip Edit",
+                    icon = Icons.Default.CropRotate,
+                    badgeText = canvasBadge,
+                    collapsible = useCollapsibleButtons,
+                    expanded = !useCollapsibleButtons || expandedSectionId == "canvas_clip",
+                    onToggle = { expandedSectionId = if (expandedSectionId == "canvas_clip") null else "canvas_clip" }
+                ) {
+                    // Active Clip Quick Controls (Split, Speed, Rotate/Flip, Crop, Volume)
+                    if (targetClip != null) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = "Clip: ${targetClip.displayName}",
+                                color = TextPrimary,
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f)
+                            )
+                            Spacer(Modifier.width(6.dp))
+                            CompactSecondaryButton("✂ Split") { onSplitAtPlayhead() }
+                        }
+
+                        Text("Playback Speed", color = TextMuted, fontSize = 11.sp)
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .horizontalScroll(rememberScrollState()),
+                            horizontalArrangement = Arrangement.spacedBy(5.dp)
+                        ) {
+                            listOf(0.5f, 0.75f, 1f, 1.25f, 1.5f, 2f, 4f).forEach { spd ->
+                                SelectablePill(
+                                    label = "${"%.2g".format(spd)}×",
+                                    selected = kotlin.math.abs(targetClip.speed - spd) < 0.03f,
+                                    onClick = { viewModel.setClipSpeed(targetClip.id, spd) }
+                                )
+                            }
+                        }
+                        LabeledSlider(
+                            label = "Fine Speed",
+                            valueText = "${"%.2f".format(targetClip.speed)}×",
+                            value = targetClip.speed,
+                            range = 0.25f..8.0f,
+                            onValueChange = { viewModel.setClipSpeed(targetClip.id, it) }
+                        )
+
+                        Text("Rotate & Flip", color = TextMuted, fontSize = 11.sp)
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            SelectablePill(
+                                label = "Rotate 90°",
+                                selected = kotlin.math.abs(targetClip.rotationDeg) > 0.5f,
+                                onClick = { viewModel.rotateClip90(targetClip.id) }
+                            )
+                            SelectablePill(
+                                label = "Flip H",
+                                selected = targetClip.flipH,
+                                onClick = { viewModel.toggleClipFlipH(targetClip.id) }
+                            )
+                            SelectablePill(
+                                label = "Flip V",
+                                selected = targetClip.flipV,
+                                onClick = { viewModel.toggleClipFlipV(targetClip.id) }
+                            )
+                        }
+                        LabeledSlider(
+                            label = "Free Rotation",
+                            valueText = "${targetClip.rotationDeg.roundToInt()}°",
+                            value = targetClip.rotationDeg,
+                            range = -180f..180f,
+                            onValueChange = { viewModel.setClipRotation(targetClip.id, it) }
+                        )
+
+                        Text("Crop Preset", color = TextMuted, fontSize = 11.sp)
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .horizontalScroll(rememberScrollState()),
+                            horizontalArrangement = Arrangement.spacedBy(5.dp)
+                        ) {
+                            listOf(
+                                "Original" to null,
+                                "1:1" to 1f,
+                                "9:16" to (9f / 16f),
+                                "16:9" to (16f / 9f),
+                                "4:5" to (4f / 5f)
+                            ).forEach { (lbl, ratio) ->
+                                val isOrig = ratio == null &&
+                                    targetClip.cropLeft < 0.01f && targetClip.cropTop < 0.01f &&
+                                    targetClip.cropRight < 0.01f && targetClip.cropBottom < 0.01f
+                                SelectablePill(
+                                    label = lbl,
+                                    selected = isOrig,
+                                    onClick = { viewModel.applyClipCropPreset(targetClip.id, ratio) }
+                                )
+                            }
+                        }
+
+                        LabeledSlider(
+                            label = "Clip Volume",
+                            valueText = "${(targetClip.volume * 100f).roundToInt()}%",
+                            value = targetClip.volume,
+                            range = 0f..2.0f,
+                            onValueChange = { viewModel.setClipVolume(targetClip.id, it) }
+                        )
+
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.End
+                        ) {
+                            CompactGhostButton("Reset Clip Transforms") {
+                                viewModel.resetClipTransforms(targetClip.id)
+                            }
+                        }
+                    } else {
+                        Text(
+                            text = "Import a video clip to use Split, Speed, Crop, Rotate & Flip.",
+                            color = TextMuted,
+                            fontSize = 11.sp
+                        )
+                    }
+
+                    // Canvas Background Section (visible behind zoomed-out, cropped, or rotated clips)
+                    Text("Canvas Background", color = TextPrimary, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        CanvasBackgroundType.entries.forEach { t ->
+                            SelectablePill(
+                                label = t.label,
+                                selected = bg.type == t,
+                                onClick = { viewModel.setCanvasBackgroundType(t) }
+                            )
+                        }
+                    }
+
+                    if (bg.type == CanvasBackgroundType.BLUR) {
+                        LabeledSlider(
+                            label = "Blur Strength",
+                            valueText = "${bg.blurStrength.roundToInt()}%",
+                            value = bg.blurStrength,
+                            range = 10f..100f,
+                            onValueChange = { viewModel.setCanvasBackgroundBlur(it) }
+                        )
+                    }
+
+                    if (bg.type == CanvasBackgroundType.SOLID || bg.type == CanvasBackgroundType.GRADIENT) {
+                        val bgSwatches = listOf(
+                            0xFF0A0A0E.toInt(),
+                            0xFF1F122B.toInt(),
+                            0xFF2B0E24.toInt(),
+                            0xFF0F2027.toInt(),
+                            0xFF1A1A2E.toInt(),
+                            0xFFF47AD4.toInt(),
+                            0xFF47E8FF.toInt(),
+                            0xFFFFD166.toInt(),
+                            0xFFFFFFFF.toInt()
+                        )
+                        Text(
+                            text = if (bg.type == CanvasBackgroundType.SOLID) "Background Color" else "Gradient Start Color",
+                            color = TextMuted,
+                            fontSize = 11.sp
+                        )
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(7.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            bgSwatches.forEach { argb ->
+                                val isCol = bg.colorArgb == argb
+                                Box(
+                                    modifier = Modifier
+                                        .size(if (isCol) 24.dp else 20.dp)
+                                        .clip(CircleShape)
+                                        .background(Color(argb))
+                                        .border(if (isCol) 2.dp else 1.dp, if (isCol) PinkAccent else Color.White.copy(alpha = 0.25f), CircleShape)
+                                        .clickable { viewModel.setCanvasBackgroundColor(argb) }
+                                )
+                            }
+                            Box(
+                                modifier = Modifier
+                                    .size(22.dp)
+                                    .clip(CircleShape)
+                                    .background(PanelDark)
+                                    .border(
+                                        1.5.dp,
+                                        Brush.sweepGradient(listOf(Color(0xFFFF4FD8), Color(0xFFFFD166), Color(0xFF5CE8B5), Color(0xFF47E8FF), Color(0xFFA77BFF), Color(0xFFFF4FD8))),
+                                        CircleShape
+                                    )
+                                    .clickable { bgColorPickerSlot = 1 },
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Icon(Icons.Default.Add, contentDescription = "Pick color", tint = TextPrimary, modifier = Modifier.size(12.dp))
+                            }
+                        }
+
+                        if (bg.type == CanvasBackgroundType.GRADIENT) {
+                            Text("Gradient End Color", color = TextMuted, fontSize = 11.sp)
+                            Row(
+                                horizontalArrangement = Arrangement.spacedBy(7.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                bgSwatches.forEach { argb ->
+                                    val isCol = bg.gradientEndArgb == argb
+                                    Box(
+                                        modifier = Modifier
+                                            .size(if (isCol) 24.dp else 20.dp)
+                                            .clip(CircleShape)
+                                            .background(Color(argb))
+                                            .border(if (isCol) 2.dp else 1.dp, if (isCol) PinkAccent else Color.White.copy(alpha = 0.25f), CircleShape)
+                                            .clickable { viewModel.setCanvasBackgroundGradientEnd(argb) }
+                                    )
+                                }
+                                Box(
+                                    modifier = Modifier
+                                        .size(22.dp)
+                                        .clip(CircleShape)
+                                        .background(PanelDark)
+                                        .border(
+                                            1.5.dp,
+                                            Brush.sweepGradient(listOf(Color(0xFFFF4FD8), Color(0xFFFFD166), Color(0xFF5CE8B5), Color(0xFF47E8FF), Color(0xFFA77BFF), Color(0xFFFF4FD8))),
+                                            CircleShape
+                                        )
+                                        .clickable { bgColorPickerSlot = 2 },
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Icon(Icons.Default.Add, contentDescription = "Pick end color", tint = TextPrimary, modifier = Modifier.size(12.dp))
+                                }
+                            }
+                        }
                     }
                 }
                 }
@@ -1767,6 +2025,19 @@ fun InspectorPanel(
         } else {
             wmColorPickerTargetId = null
         }
+    }
+
+    bgColorPickerSlot?.let { slot ->
+        CustomColorPickerDialog(
+            title = if (slot == 1) "Canvas Background Color" else "Canvas Gradient End Color",
+            initialColorArgb = if (slot == 1) state.canvasBackground.colorArgb else state.canvasBackground.gradientEndArgb,
+            onDismiss = { bgColorPickerSlot = null },
+            onConfirm = { argb ->
+                if (slot == 1) viewModel.setCanvasBackgroundColor(argb)
+                else viewModel.setCanvasBackgroundGradientEnd(argb)
+                bgColorPickerSlot = null
+            }
+        )
     }
 
     if (showSavePresetDialog) {
