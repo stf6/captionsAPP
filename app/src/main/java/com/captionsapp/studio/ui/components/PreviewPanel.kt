@@ -453,7 +453,7 @@ fun PreviewPanel(
                     .setTrackTypeDisabled(C.TRACK_TYPE_AUDIO, disableAudio)
             )
         }
-        players[activeSlot].volume = if (disableAudio) 0f else (activeClip?.volume ?: 1f).coerceIn(0f, 1f)
+        players[activeSlot].volume = if (disableAudio) 0f else (plan.entries.getOrNull(activeEntryIdx)?.clip?.volume ?: 1f).coerceIn(0f, 1f)
         players[1 - activeSlot].volume = 0f
     }
 
@@ -593,7 +593,7 @@ fun PreviewPanel(
             if (activeP.playbackState == Player.STATE_ENDED) {
                 activeP.seekTo(0L)
             }
-            activeP.volume = if (keepClipAudioLatest) 1f else 0f
+            activeP.volume = if (keepClipAudioLatest) (plan.entries.getOrNull(activeEntryIdx)?.clip?.volume ?: 1f).coerceIn(0f, 1f) else 0f
             activeP.playWhenReady = true
             activeP.play()
         }

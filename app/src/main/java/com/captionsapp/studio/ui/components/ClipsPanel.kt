@@ -98,6 +98,7 @@ import com.captionsapp.studio.ui.theme.TextMuted
 import com.captionsapp.studio.ui.theme.TextPrimary
 import com.captionsapp.studio.viewmodel.EditorViewModel
 import kotlin.math.abs
+import kotlin.math.roundToInt
 import kotlin.math.abs
 import kotlin.math.max
 import kotlin.math.min
